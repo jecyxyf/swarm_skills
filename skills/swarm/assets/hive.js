@@ -5,7 +5,7 @@ const Hive = (() => {
   const colors = new Map();
   const color = id => {
     if (id === 'coordinator') return '#efaf28';
-    if (id === 'reviewer') return '#9871d9';
+    if (id.startsWith('reviewer-')) return '#9871d9';
     if (!colors.has(id)) colors.set(id, palette[colors.size % palette.length]);
     return colors.get(id);
   };

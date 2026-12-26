@@ -16,6 +16,7 @@ import approval
 import handbook
 from agent import git
 import relay
+import reviews
 import roles
 from board import Board, FINISHED, ROOT, SKILL, STATE, current, project_lock
 from live import LiveBoard
@@ -37,6 +38,9 @@ def config(args):
                    if getattr(args, flag + "_" + opt, None)}
         cfg[key].update(options)
     positive(cfg["workers"]["max"], "workers.max")
+    review = cfg["reviewer"]
+    count = review.get("count", 2) if args.reviewers is None else args.reviewers
+    review["count"] = positive(count, "reviewer.count", 2)
     positive(cfg["scheduler"]["max_retries"], "max_retries", 0)
     for opt in ("max_review_rounds", "stall_timeout_seconds"):
         positive(cfg["scheduler"][opt], opt)
@@ -63,7 +67,7 @@ def normalize(plan):
             raise ValueError("任务仅支持 id、title、brief、files、depends_on、kind、model、effort、service_tier。")
         name = raw["id"]
         if (not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", name) or
-                name in {"reviewer", "coordinator", "all"} or name in ordered):
+                name in {"reviewer", "coordinator", "all"} or name.startswith("reviewer-") or name in ordered):
             raise ValueError("任务 ID 重复或不合法 " + str(name))
         kind = raw.get("kind", "complex")
         if not isinstance(kind, str) or kind not in roles.KINDS:
@@ -98,14 +102,17 @@ def normalize(plan):
 
 
 def start(args):
-    if args.command == "live":
+    cfg = config(args)
+    if args.command == "live" and not args.plan:
         if not args.goal.strip():
             raise ValueError("请输入看板目标")
-        cfg = json.loads((SKILL / "config.json").read_text())
+        if args.reviewers is not None or args.reviewer_model:
+            raise ValueError("正式验收需要 live --plan，单独 --goal 仅展示进度")
         return run(args, cfg, args.goal, [], False, 0)
-    cfg = config(args)
     plan = plan_for(args)
     tasks = normalize(plan)
+    if args.command == "live":
+        return run(args, cfg, plan["goal"], tasks, False, 0, plan)
     writes = any(task["files"] for task in tasks)
     cap = cfg["workers"]["max"]
     default_limit = cap if args.command == "demo" else min(cap, len(tasks))
@@ -120,6 +127,15 @@ def run(args, cfg, goal, tasks, writes, limit, plan=None):
     with project_lock():
         branch = "" if live else (git(ROOT, "branch", "--show-current").decode().strip() or "HEAD")
         details = {}
+        if live and plan:
+            details["acceptance"] = approval.details(plan, "acceptance", "验收标准")
+            if any(t["files"] for t in tasks) and handbook.enabled():
+                details["likec4"] = True
+            roles.resolve(cfg, plan, tasks, external=True)
+        elif args.command == "demo":
+            cfg["reviewers"] = [dict(id=f"reviewer-{i}", role=dict(model=f"模拟审查模型 {i}"))
+                                for i in range(1, cfg["reviewer"]["count"] + 1)]
+            details["acceptance"] = ["核实示例输出和独立文件"]
         if args.command in ("start", "check"):
             if args.command == "start" and (not args.plan_id or args.confirm != "执行"):
                 raise ValueError("需要先展示方案，等用户单独回复「执行」后再提交 --plan-id 和 --confirm。")
@@ -135,9 +151,9 @@ def run(args, cfg, goal, tasks, writes, limit, plan=None):
                 details["likec4"] = True
             relay_host, reasons, candidates = roles.resolve(cfg, plan, tasks)
             details["model_reasons"] = reasons
-            proposal = dict(goal=goal, relay_host=relay_host, project=str(ROOT), branch=branch, tasks=tasks,
-                            limit=limit, workers=cfg["workers"], reviewer=cfg["reviewer"],
-                            candidates=candidates, **details)
+            proposal = dict(goal=goal, project=str(ROOT), branch=branch, tasks=tasks,
+                            candidates=candidates, relay_host=relay_host,
+                            limit=limit, workers=cfg["workers"], reviewers=cfg["reviewers"], **details)
             pending = STATE / approval.PENDING
             if args.command == "check":
                 approval.present(pending, proposal, approval.describe(proposal))
@@ -153,7 +169,9 @@ def run(args, cfg, goal, tasks, writes, limit, plan=None):
                     pid=os.getpid(), goal=goal, live=live, tasks=tasks, status="starting", writes=writes,
                     created=time.time(), suspended=0, limit=limit, cap=limit, active={}, round=1,
                     review="", tokens=0, workers={} if live else cfg["workers"],
-                    reviewer={} if live else cfg["reviewer"], result="", **details)
+                    reviewers=cfg.get("reviewers", []), result="", **details)
+        data["review_items"] = reviews.checklist(tasks, data.get("acceptance", []), data.get("likec4"))
+        reviews.reset(data)
         dashboard = None
         try:
             board.create(data)
@@ -182,9 +200,12 @@ def run(args, cfg, goal, tasks, writes, limit, plan=None):
                 if cleanup(board.path)["skipped"]:
                     print("部分临时文件仍在使用或无法清理，下次启动时重试。", file=sys.stderr)
         results = board.path / "results"
-        print(json.dumps({"id": uid, "status": data["status"], "result": data["result"],
-                          "artifacts": str(results) if results.is_dir() else None}, ensure_ascii=False))
-        return {"passed": 0, "stopped": 130}.get(data["status"], 1)
+        output = dict(id=uid, status=data["status"], result=data["result"],
+                      artifacts=str(results) if results.is_dir() else None)
+        if data["reviewers"]:
+            output.update(round=data["round"], reviewers=data["reviewers"], review_items=data["review_items"])
+        print(json.dumps(output, ensure_ascii=False))
+        return {"passed": 0, "reported": 0, "stopped": 130}.get(data["status"], 1)
 
 
 def confirmation_flags(parser):
@@ -198,7 +219,11 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     relay.register(sub)
     live = sub.add_parser("live", help="单独启动通用看板，无需 Codex")
-    live.add_argument("--goal", required=True)
+    source = live.add_mutually_exclusive_group(required=True)
+    source.add_argument("--goal", help="仅上报进度，不出具验收结论")
+    source.add_argument("--plan", help="正式外部协作计划，含候选模型、任务和验收标准")
+    live.add_argument("--reviewers", type=int, help="独立审查员人数，至少 2")
+    live.add_argument("--reviewer-model", action="append", help="指定审查模型，可重复")
     live.add_argument("--no-browser", action="store_true", help="只在本机输出看板地址")
     update = sub.add_parser("update", help="向通用看板报告成员和任务进度")
     update.add_argument("id")
@@ -206,6 +231,11 @@ def main():
     update.add_argument("note")
     update.add_argument("--title")
     update.add_argument("--model")
+    review = sub.add_parser("review", help="为通用看板上报一名审查员的整轮逐项结论")
+    review.add_argument("id")
+    review.add_argument("--round", type=int, required=True)
+    review.add_argument("--model", required=True)
+    review.add_argument("--report", required=True, help="JSON 报告文件，或 - 表示标准输入")
     sub.add_parser("finish").add_argument("summary")
     sub.add_parser("cleanup", help="补清已退出看板的临时数据和浏览器缓存")
     for cmd, help_text in (("start", "按已确认的编号和原计划执行"),
@@ -217,11 +247,13 @@ def main():
         if cmd != "check":
             p.add_argument("--no-browser", action="store_true", help="只在本机输出看板地址")
         p.add_argument("--workers", type=int)
+        p.add_argument("--reviewers", type=int, help="独立审查员人数，至少 2")
         if cmd == "start":
             confirmation_flags(p)
             p.add_argument("--approve-writes", action="store_true", help="用户已确认计划中列出的写入范围")
         for role in ("worker", "reviewer"):
-            p.add_argument(f"--{role}-model", help="本机模型 ID 或 relay:中转模型ID")
+            p.add_argument(f"--{role}-model", action="append" if role == "reviewer" else "store",
+                           help="本机模型 ID 或 relay:中转模型ID，审查模型可重复指定")
             p.add_argument(f"--{role}-reasoning", f"--{role}-effort", help="默认 auto，优先 xhigh")
             p.add_argument(f"--{role}-service-tier", choices=["auto", "default", "fast", "ultrafast"],
                            help="默认 auto，模型支持 Fast 就开启")
@@ -266,9 +298,13 @@ def main():
             payload["sender"] = args.sender
     if args.command == "update":
         if (not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", args.id) or
-                args.id in {"all", "coordinator"} or not args.note.strip() or len(args.note) > 5000):
+                args.id in {"all", "coordinator", "reviewer"} or args.id.startswith("reviewer-")
+                or not args.note.strip() or len(args.note) > 5000):
             raise ValueError("请使用小写英文成员 ID 和 1 至 5000 字的进度说明")
         payload = dict(id=args.id, title=args.title, status=args.status, note=args.note, model=args.model)
+    if args.command == "review":
+        report = json.load(sys.stdin) if args.report == "-" else json.loads(Path(args.report).read_text())
+        payload = dict(id=args.id, model=args.model, round=args.round, report=report)
     if args.command == "finish":
         payload = args.summary
     if args.command == "scale":

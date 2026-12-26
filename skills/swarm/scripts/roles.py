@@ -39,11 +39,11 @@ def shortlist(plan):
                                                  for k in ("speed", "intelligence")):
             raise ValueError("latest 需为布尔值，速度和智能排名从 1 开始，同等或无法区分时并列。")
         name = row["model"]
-        if name != name.strip() or name == "auto" or name in seen:
+        if name != name.strip() or identity(name) in ("", "auto") or name in seen:
             raise ValueError("候选模型 ID 无效或重复。")
         seen.add(name)
         family = row["family"].strip().casefold()
-        if families.setdefault(name.removeprefix("relay:"), family) != family:
+        if families.setdefault(identity(name), family) != family:
             raise ValueError("同一模型通过不同渠道接入时必须填写相同系列。")
         if row["latest"]:
             latest.append(dict(row, family=family))
@@ -55,74 +55,111 @@ def ranked(pool, kind):
     return sorted(pool, key=lambda r: (r[keys[0]], r[keys[1]], r["model"]))
 
 
+def identity(name):
+    # Different providers, letter case and service tiers are not extra votes.
+    return name.removeprefix("relay:").strip().casefold()
+
+
 def assign(pool, tasks, worker, reviewer):
-    """Choose executors first. Reserve an independent family if the winners used all of them."""
-    execution = [t for t in tasks if t["kind"] not in INDEPENDENT]
-    independent = [t for t in tasks if t["kind"] in INDEPENDENT]
-    if not pool:
-        raise ValueError("没有已核实为最新一代且当前可用的候选模型，请刷新目录并重新选模。")
-
-    def workers(excluded=None):
-        selected = {}
-        for task in execution:
-            pin = task.get("model", worker)
-            choices = [r for r in pool if r["family"] != excluded and pin in ("auto", r["model"])]
-            if not choices:
-                return None
-            selected[task["id"]] = ranked(choices, task["kind"])[0]
-        return selected
-
-    assigned = workers()
-    if assigned is None:
-        raise ValueError("指定执行模型未列入最新可用候选，请重新核对。")
-    used = {r["family"] for r in assigned.values()}
-    # Prefer the most intelligent independent model. If none are left,
-    # try each reserved family without ever overriding a pinned executor.
+    """Choose the best feasible task models without sacrificing any review seat."""
+    count = reviewer["count"]
+    pins = reviewer["model"]
+    if isinstance(pins, str):
+        pins = [pins]
+    if not isinstance(pins, list) or not all(isinstance(name, str) for name in pins):
+        raise ValueError("审查模型须为模型名或模型名列表。")
+    pins = [name for name in pins if name != "auto"]
+    if (type(count) is not int or count < 2 or len(pins) > count
+            or len({identity(name) for name in pins}) != len(pins)):
+        raise ValueError("至少需要两名不同模型的审查员，请核对人数和指定模型。")
+    by_model = {r["model"]: r for r in pool}
+    if any(name not in by_model for name in pins):
+        raise ValueError("指定审查模型未列入最新可用候选。")
     ordered = ranked(pool, "review")
-    for judge in sorted(ordered, key=lambda r: r["family"] in used):
-        if reviewer not in ("auto", judge["model"]):
-            continue
-        selected = assigned if judge["family"] not in used else workers(judge["family"])
-        if selected is None:
-            continue
-        families = {m["family"] for m in selected.values()}
-        outside = [r for r in ordered if r["family"] not in families]
-        best = outside[0]
-        if judge["intelligence"] != best["intelligence"]:
-            continue
-        top = {r["model"]: r for r in outside if r["intelligence"] == best["intelligence"]}
-        if any(t.get("model", "auto") != "auto" and t["model"] not in top for t in independent):
-            continue
-        return {**selected, **{t["id"]: top.get(t.get("model"), best) for t in independent}, "reviewer": judge}
-    raise ValueError("规划和审查需要执行方以外系列中智能排名最高的模型，请核对候选和指定模型。")
+
+    def panel(assigned):
+        used = {r["family"] for r in assigned.values()}
+        strongest = min((r["intelligence"] for r in assigned.values()), default=float("inf"))
+        chosen = {}
+        for name in [*pins, *(r["model"] for r in ordered)]:
+            r = by_model[name]
+            if r["family"] in used or r["intelligence"] >= strongest:
+                if name in pins:
+                    return None
+                continue
+            chosen.setdefault(identity(name), r)
+            if len(chosen) == count:
+                return list(chosen.values())
+        return None
+
+    assigned, groups = {}, {}
+    independent = {t["id"] for t in tasks if t["kind"] in INDEPENDENT}
+    for task in tasks:
+        tid = task["id"]
+        model = task.get("model", "auto" if tid in independent else worker)
+        if model == "auto":
+            kind = "planning" if tid in independent else task["kind"]
+            groups.setdefault(kind, []).append(tid)
+        elif model in by_model:
+            assigned[tid] = by_model[model]
+        else:
+            raise ValueError("指定任务模型未列入最新可用候选，请重新核对。")
+
+    # At most three automatic choices (one per policy), regardless of task count.
+    # Planning and stage checks produce deliverables too. They cannot sign them off.
+    def solve(chosen):
+        regular = {r["family"] for tid, r in chosen.items() if tid not in independent}
+        if any(tid in independent and r["family"] in regular for tid, r in chosen.items()):
+            return None
+        judges = panel(chosen)
+        if not judges:
+            return None
+        for kind in ("planning", "complex", "simple"):
+            ids = groups.get(kind)
+            if ids and ids[0] not in chosen:
+                for row in ranked(pool, kind):
+                    result = solve({**chosen, **dict.fromkeys(ids, row)})
+                    if result:
+                        return result
+                return None
+        return {**chosen, **{f"reviewer-{i}": r for i, r in enumerate(judges, 1)}}
+
+    result = solve(assigned)
+    if not result:
+        raise ValueError(f"无法分配 {count} 个不同审查模型。每个都须独立于任务方系列，"
+                         "且智能排名严格高于最强任务模型。请核对排名、指定模型和可用目录。")
+    return result
 
 
-def resolve(cfg, plan, tasks):
-    if not shutil.which("codex"):
-        raise ValueError("缺少 codex 命令")
+def resolve(cfg, plan, tasks, *, external=False):
     candidates = shortlist(plan)
     catalogs = {}
+    pool = []
+    if not external and not shutil.which("codex"):
+        raise ValueError("缺少 codex 命令")
     for row in candidates:
+        if external:
+            pool.append(row)
+            continue
         source = "relay" if row["model"].startswith("relay:") else "codex"
         if source not in catalogs:
             catalogs[source] = relay.load(refresh=True) if source == "relay" else local_catalog()
-    pool = []
-    for row in candidates:
-        prefix = row["model"].startswith("relay:")
         name = row["model"].removeprefix("relay:")
-        item = catalogs["relay" if prefix else "codex"]["models"].get(name)
-        if item and (not prefix or relay.allowed(name, item["owner"])):
+        item = catalogs[source]["models"].get(name)
+        if item and (source != "relay" or relay.allowed(name, item["owner"])):
             pool.append(row)
 
     raw_tasks = plan["tasks"]
     selected = assign(pool, [dict(r, kind=t["kind"]) for r, t in zip(raw_tasks, tasks)],
-                      cfg["workers"]["model"], cfg["reviewer"]["model"])
+                      cfg["workers"]["model"], cfg["reviewer"])
     reasons = {}
 
     def choose(tid, kind, options, raw):
         row = selected[tid]
         name = row["model"]
-        switched = (options["model"] != "auto" and
+        if external:
+            return dict(provider="external", model=name, family=row["family"], intelligence=row["intelligence"])
+        switched = (kind not in INDEPENDENT and options["model"] != "auto" and
                     name.startswith("relay:") != options["model"].startswith("relay:"))
         effort = raw.get("effort", "auto" if switched else options["reasoning"])
         tier = raw.get("service_tier", "auto" if switched else options["service_tier"])
@@ -131,14 +168,17 @@ def resolve(cfg, plan, tasks):
         else:
             item = catalogs["codex"]["models"][name]
             role = dict(provider="codex", **relay.resolve_settings(name, item, effort, tier))
-        if kind in INDEPENDENT:
+        role.update(family=row["family"], intelligence=row["intelligence"])
+        if tid.startswith("reviewer-"):
+            reason = f"独立审查，智能第 {row['intelligence']}，强于所有任务模型"
+        elif kind in INDEPENDENT:
             reason = "独立于执行方，第三方智能优先"
         elif raw.get("model", options["model"]) != "auto":
             reason = "指定模型"
         else:
             reason = "速度优先，智能次之" if kind == "simple" else "智能优先，速度次之"
             if row != ranked(pool, kind)[0]:
-                reason = "为独立审查预留一个系列后，" + reason
+                reason = "为独立审查预留模型后，" + reason
         if effort == "auto" and role["reasoning"] != "xhigh":
             reason += "。未声明 xhigh，使用 " + role["reasoning"]
         if tier == "auto" and role["service_tier"] == "default":
@@ -152,7 +192,8 @@ def resolve(cfg, plan, tasks):
         task["role"] = choose(task["id"], kind, options, raw)
     first = next((t for t in tasks if t["kind"] not in INDEPENDENT), tasks[0])
     cfg["workers"] = dict(first["role"], max=cfg["workers"]["max"])
-    cfg["reviewer"] = choose("reviewer", "review", cfg["reviewer"], {})
+    cfg["reviewers"] = [dict(id=tid, role=choose(tid, "review", cfg["reviewer"], {}))
+                        for tid in selected if tid.startswith("reviewer-")]
     host = relay.settings().host if "relay" in catalogs else None
     return host, reasons, pool
 

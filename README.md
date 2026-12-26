@@ -116,7 +116,7 @@ try:
     subprocess.run(cli + ["update", "probe", "done", "Task reported"], check=True, timeout=5)
     subprocess.run(cli + ["finish", "Check complete"], check=True, timeout=5)
     out, _ = p.communicate(timeout=10)
-    if p.returncode or json.loads(out)["status"] != "passed":
+    if p.returncode or json.loads(out)["status"] != "reported":
         sys.exit("The dashboard check failed.")
     print("Verified the project root, dashboard page, task update, and shutdown.")
 finally:
@@ -137,9 +137,11 @@ PY
 | `$likec4 plan` · `$likec4 archive` | Plan the current stage or archive an accepted plan upon request |
 | `$likec4 sync` · `$likec4 check` · `$likec4 export` | Synchronize changes, check without writing, or export the offline page and PNGs |
 
-Swarm plans account for the handbook impact of changes. Before scheduled writes, include the handbook inputs, tools, models, indexes and layout snapshots in the Git revision. Worktrees use dependencies from the main project. The scheduler requires an independent assessment and checks the combined worktree before applying patches. The coordinator then exports and checks the approved deliverables. In dashboard-only mode the host performs these checks.
+Swarm plans account for the handbook impact of changes. Before scheduled writes, include the handbook inputs, tools, models, indexes and layout snapshots in the Git revision. Worktrees use dependencies from the main project. All reviewers must agree on the handbook impact. The scheduler checks the combined worktree before applying patches. The coordinator then exports and checks the approved deliverables. In dashboard-only mode the host performs these checks.
 
 - **Try a demo.** In a Git project, ask “Use Swarm to show a two-worker demo.” You can also run `python3 .agents/skills/swarm/scripts/swarm.py demo --workers 2` from the project root. The demo uses simulated data.
+- **Review every item.** Swarm requires at least two distinct models from outside the task owners’ model families. Each must outrank the strongest task model on the intelligence ranking backed by the coordinator’s evidence. Set `--reviewers N` for a larger panel. Each reviewer checks every task, file and acceptance criterion independently. A veto triggers rework and a fresh review by the entire panel. Missing votes and timeouts block delivery. [Selection rules](skills/swarm/references/selection.md)
+- **Report from other tools.** `live --goal` reports progress only (`reported`). Use [`live --plan` and `review`](skills/swarm/references/dashboard.md) for formal acceptance. The host verifies model identities and supplies the actual reviews. Only unanimous approval of every item can produce `passed` in a real run.
 - **Plan a real run.** Ask “Use Swarm to inspect this project. Show me the task assignments and review plan first.” As required by [SKILL.md](skills/swarm/SKILL.md), wait for the user's separate reply of `执行` before starting. The built-in scheduler also requires Git, a working Codex CLI, and access to the chosen models. The dashboard test does not check model access.
 
 [MIT License](LICENSE)

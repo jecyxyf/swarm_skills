@@ -47,12 +47,13 @@ def describe(data):
         first = sum(not t["depends_on"] for t in tasks)
         count = f"首批 {min(first, limit)}，{count}"
     policy = data["scheduler"]
-    roles = [task["role"] for task in tasks]
+    judges = data["reviewers"]
+    roles = [person["role"] for person in [*tasks, *judges]]
     reasons = data["model_reasons"]
     workers = []
     for task in tasks:
         kind, tid = task["kind"], task["id"]
-        label = {"planning": "规划员", "review": "审查员"}.get(kind, "执行员")
+        label = {"planning": "规划员", "review": "阶段复核员"}.get(kind, "执行员")
         workers.append(role_row(f"{label} @{tid}（{KINDS[kind]}）", task["role"], reasons[tid]))
     lines = [
         "## Swarm 执行方案",
@@ -67,9 +68,10 @@ def describe(data):
         "|---|---|---|---|---|---|---|",
         "| 总指挥 | 1 | 当前会话 | 沿用当前模型 | 沿用当前设置 | 沿用当前设置 | 协调和核对授权 |",
         *workers,
-        role_row("独立审查员", data["reviewer"], reasons["reviewer"]),
+        *(role_row("独立审查员 @" + j["id"], j["role"], reasons[j["id"]]) for j in judges),
         "",
         f"共 {len(tasks)} 项任务，{count}。无依赖的任务可并行，其余等前置任务完成后开始。",
+        f"终审由 {len(judges)} 个不同模型并行完成，每项都需全票通过。返工后全部重审。",
         "",
         "| 顺序 | 成员 ID | 任务 | 执行步骤与约束 | 依赖 | 修改文件 |",
         "|---|---|---|---|---|---|",
@@ -86,12 +88,12 @@ def describe(data):
                          f"{row['intelligence']} | {cell(row['evidence'])} |")
     lines += ["", "### 验收标准", ""]
     lines.extend("- " + cell(item) for item in data["acceptance"])
-    lines.append("- 独立审查员逐项核对执行报告、实际改动和验证依据，未通过的任务退回返工。")
+    lines.append("- 每名审查员逐项核对任务、文件和验收标准并写出依据。否决即返工，漏审或超时不能交付。")
     if data.get("likec4"):
         lines.append("- 独立核对 LikeC4 图册与源码。在汇总工作树检查登记表、源码定位、生成结果和视图，未通过不应用补丁。")
     lines += ["", "### 风险及注意事项", ""]
     lines.extend("- " + cell(item) for item in data["risks"])
-    if any(r["provider"] == "relay" for r in [*roles, data["reviewer"]]):
+    if any(r["provider"] == "relay" for r in roles):
         host = data.get("relay_host") or "本次已确认的中转站"
         lines.append(f"- 中转任务的提示词、协作消息、工具输出及相关项目内容会发送到 {cell(host)}。")
     lines.append(f"- 正式运行会消耗模型额度。失败最多重试 {policy['max_retries']} 次，"
@@ -135,7 +137,7 @@ def scale(path, data, count, approval):
     if approval is None:
         raise ValueError("增员需要重新确认。请让总指挥用 scale 展示增员方案。")
     change = {"id": data["id"], "before": data["limit"], "after": count,
-              "workers": data["workers"], "reviewer": data["reviewer"]}
+              "workers": data["workers"], "reviewers": [j["role"] for j in data["reviewers"]]}
     if not any(approval):
         updated = dict(data, limit=count)
         present(pending, change, f"**增员申请**　并发上限从 {data['limit']} 人增至 {count} 人。"

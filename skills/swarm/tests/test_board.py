@@ -86,6 +86,59 @@ class CliCase(unittest.TestCase):
 
 
 class BoardTest(CliCase):
+    def external(self):
+        plan = dict(goal="外部验收", tasks=[dict(id="build", title="构建", brief="核对产物", files=["app.py"])],
+                    candidates=[candidate("worker", "a", 1, 3), candidate("judge", "b", 2, 1),
+                                candidate("peer", "c", 3, 2)], acceptance=["产物可用"])
+        path = self.root / "plan.json"
+        path.write_text(json.dumps(plan))
+        p, run = self.launch("live", "--plan", str(path))
+        self.call("update", "extra", "done", "未知任务", "--model", "worker", code=2)
+        self.call("update", "build", "done", "换模型", "--model", "judge", code=2)
+        self.call("update", "build", "done", "已构建", "--model", "worker")
+        state = self.wait_for(lambda s: s["status"] == "reviewing")
+        self.items = [dict(id=item["id"], status="pass", evidence=item["label"]) for item in state["review_items"]]
+        return p, run
+
+    def vote(self, n, round_no, *, model=None, reject=False, code=0):
+        path = self.root / "report.json"
+        items = [dict(i) for i in self.items]
+        if reject:
+            items[1]["status"] = "revise"
+        path.write_text(json.dumps(dict(status="revise" if reject else "pass", summary="逐项核实",
+                                        items=items, revise=["build"] if reject else [])))
+        self.call("review", f"reviewer-{n}", "--round", str(round_no), "--report", str(path),
+                  "--model", model or ("judge" if n == 1 else "peer"), code=code)
+
+    def test_external_requires_every_vote_on_current_work(self):
+        p, run = self.external()
+        self.vote(1, 1, model="peer", code=2)
+        self.vote(1, 1)
+        self.vote(1, 1, code=2)
+        self.vote(2, 1, reject=True)
+        state = self.wait_for(lambda s: s["round"] == 2)
+        self.assertEqual(state["tasks"][0]["status"], "pending")
+        self.assertTrue(all(not j["votes"] for j in state["reviewers"]))
+        self.call("update", "build", "done", "已修正", "--model", "worker")
+        self.wait_for(lambda s: s["status"] == "reviewing")
+        self.vote(1, 1, code=2)
+        self.vote(2, 2)
+        self.call("finish", "还缺一人")
+        self.assertEqual(self.exited(p, 1, run)["status"], "failed")
+
+    def test_external_unanimous_with_no_codex(self):
+        p, run = self.external()
+        self.vote(1, 1)
+        self.call("update", "build", "done", "有新改动", "--model", "worker")
+        self.wait_for(lambda s: s["round"] == 2)
+        self.vote(2, 1, code=2)
+        self.vote(2, 2)
+        self.vote(1, 2)
+        self.call("finish", "交付")
+        result = self.exited(p, 0, run)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual([len(j["votes"]) for j in result["reviewers"]], [3, 3])
+
     def test_config_is_opt_in_and_never_overwritten(self):
         path = self.skill / "config.local.json"
         self.assertIn("默认临时输入", self.call("config"))
@@ -125,8 +178,8 @@ class BoardTest(CliCase):
         self.assertFalse((run / "commands.json").exists())
         self.call("finish", "已交付")
         result = self.exited(p, 0, run)
-        self.assertEqual(result["status"], "passed")
-        self.assertEqual(result["result"], "已交付")
+        self.assertEqual(result["status"], "reported")
+        self.assertIn("未进行开发验收", result["result"])
 
     def test_delta_and_replay(self):
         p, run = self.launch()
@@ -146,10 +199,10 @@ class BoardTest(CliCase):
         # The server stays up briefly for the final paint.
         for _ in range(30):
             state = read()
-            if state["status"] == "passed":
+            if state["status"] == "reported":
                 break
             time.sleep(.03)
-        self.assertEqual(state["status"], "passed")
+        self.assertEqual(state["status"], "reported")
         self.assertNotIn("pid", state)
         self.assertEqual(state["events"][1]["states"]["build"], "running")
         self.assertEqual(read(2)["events"], state["events"][2:])
@@ -294,8 +347,8 @@ class ApprovalTest(CliCase):
             "goal": "核对项目说明",
             "acceptance": ["给出具体行号", "列出差异"],
             "risks": "可能遗漏外部依赖",
-            "candidates": [candidate("solver", "alpha", 2, 1), candidate("judge", "beta", 3, 2),
-                           candidate("other", "alpha", 1, 3)],
+            "candidates": [candidate("solver", "alpha", 2, 4), candidate("judge", "beta", 3, 1),
+                           candidate("other", "alpha", 1, 5), candidate("peer", "gamma", 4, 2)],
             "tasks": [
                 dict(id="docs", title="说明", brief="核对文档和脚本"),
                 dict(id="verify", title="复核", brief="比对脚本", depends_on=["docs"]),
@@ -328,12 +381,40 @@ with (home / "calls").open("a") as f:
 if (home / "wait").exists():
     time.sleep(20)
 if request["task"] is None:
-    result = dict(status="pass", summary="审查通过", revise=[])
+    assert sys.argv[sys.argv.index("--sandbox") + 1] == "read-only"
+    assert not any(m["sender"].startswith("reviewer-") for m in request["messages"])
+    assert "items" in json.loads(Path(sys.argv[sys.argv.index("--output-schema") + 1]).read_text())["required"]
+    items = [dict(id=item["id"], status="pass", evidence="已核对 " + item["label"])
+             for item in request["review_items"]]
+    result = dict(status="pass", summary="审查通过", revise=[], items=items)
+    scenario = home / ("behavior-" + model)
+    mode = scenario.read_text() if scenario.exists() else ""
+    if mode == "slow":
+        time.sleep(20)
+    if mode in ("wait", "wait-reject"):
+        while scenario.exists():
+            time.sleep(.02)
+        if mode == "wait-reject":
+            mode = "reject"
+    if mode == "omit":
+        items.pop()
+    if mode == "retry":
+        scenario.unlink()
+        items[0]["evidence"] = " "
+    if mode == "duplicate":
+        items.append(items[0])
+    if mode == "inconsistent":
+        items[0]["status"] = "revise"
+    if mode == "reject" or mode == "once" and request["round"] == 1:
+        items[0].update(status="revise", evidence="补充回归测试")
+        result.update(status="revise", summary="退回", revise=[request["tasks"][0]["id"]])
     if "likec4" in request:
         schema = Path(sys.argv[sys.argv.index("--output-schema") + 1])
         assert "likec4" in json.loads(schema.read_text())["required"]
         if (home / "verdict").exists():
             result["likec4"] = (home / "verdict").read_text()
+        if mode == "unaffected":
+            result["likec4"] = "unaffected"
 else:
     if request["approved_files"]:
         target = Path(request["approved_files"][0])
@@ -369,6 +450,122 @@ Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dump
     def check(self, *args):
         return self.number(self.call("check", *self.plan_args, *args))
 
+    def start_review(self, *args, retries=0, rounds=3, timeout=5):
+        config = self.skill / "config.json"
+        settings = json.loads(config.read_text())
+        settings["scheduler"].update(max_review_rounds=rounds, max_retries=retries, stall_timeout_seconds=timeout)
+        config.write_text(json.dumps(settings))
+        self.plan["tasks"][0]["files"] = ["docs.md"]
+        self.save_plan()
+        return self.launch("start", *self.plan_args, *args, "--plan-id", self.check(*args),
+                           "--confirm", "执行", "--approve-writes")
+
+    def test_need_two_distinct_stronger_models_and_bound_roster(self):
+        for args in [("--reviewers", "1"), ("--reviewers", "3"),
+                     ("--reviewer-model", "judge", "--reviewer-model", "judge"),
+                     ("--worker-model", "judge")]:
+            self.call("check", *self.plan_args, *args, code=2)
+        self.plan["tasks"][0]["model"] = "solver"
+        self.plan["candidates"][-1]["intelligence"] = 4
+        self.save_plan()
+        self.call("check", *self.plan_args, code=2)
+        self.plan["candidates"][-1]["intelligence"] = 5
+        self.save_plan()
+        self.call("check", *self.plan_args, code=2)
+        self.plan["candidates"].append(candidate("senior", "epsilon", 6, 1))
+        self.save_plan()
+        self.save_catalog()
+        number = self.check()
+        self.plan["candidates"][-1]["intelligence"] = 3
+        self.save_plan()
+        self.call("start", *self.plan_args, "--plan-id", number, "--confirm", "执行", code=2)
+        self.assertFalse(self.calls.exists())
+
+    def test_reviewer_identity_across_providers_cannot_count_twice(self):
+        args = self.relay_fixture()
+        self.plan["candidates"].pop()
+        self.plan["candidates"].append(candidate("review", "gamma", 3, 1))
+        self.save_catalog()
+        self.save_plan()
+        self.call("check", *self.plan_args, *args, code=2)
+        self.assertFalse(self.calls.exists())
+
+    def test_three_parallel_reviews_no_early_application(self):
+        self.plan["candidates"].append(candidate("third", "zeta", 2, 3))
+        self.save_catalog()
+        hold = self.root / "behavior-third"
+        hold.write_text("wait")
+        p, run = self.start_review("--reviewers", "3", "--reviewer-model", "third")
+        state = self.wait_for(lambda s: sum(j["status"] == "done" for j in s["reviewers"]) == 2)
+        self.assertEqual(state["status"], "reviewing")
+        self.assertEqual(state["reviewers"][0]["status"], "running")
+        self.assertEqual((self.root / "docs.md").read_text(), "before")
+        hold.unlink()
+        result = self.exited(p, 0, run)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual((self.root / "docs.md").read_text(), "approved")
+        self.assertEqual(len(result["reviewers"]), 3)
+        for judge in result["reviewers"]:
+            self.assertEqual(set(judge["votes"]), {"task:docs", "task:verify", "file:docs.md",
+                                                   "acceptance:1", "acceptance:2"})
+
+    def test_single_veto_forces_every_reviewer_back(self):
+        (self.root / "behavior-peer").write_text("once")
+        p, run = self.start_review()
+        result = self.exited(p, 0, run)
+        self.assertEqual(result["round"], 2)
+        self.assertEqual(result["status"], "passed")
+        models = [json.loads(x)[0] for x in self.calls.read_text().splitlines()]
+        self.assertCountEqual(models, ["solver", "solver", "judge", "peer"] * 2)
+        self.assertEqual(len(list((run / "results").glob("review-2-*.json"))), 2)
+
+    def test_two_passes_cannot_override_third_veto(self):
+        self.plan["candidates"].append(candidate("third", "zeta", 2, 3))
+        self.save_catalog()
+        hold = self.root / "behavior-third"
+        hold.write_text("wait-reject")
+        p, run = self.start_review("--reviewers", "3", rounds=1)
+        self.wait_for(lambda s: sum(j["status"] == "done" for j in s["reviewers"]) == 2)
+        hold.unlink()
+        result = self.exited(p, 1, run)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual((self.root / "docs.md").read_text(), "before")
+        self.assertEqual(len([j for j in result["reviewers"] if j["status"] == "done"]), 2)
+
+    def test_only_invalid_ballot_is_retried_before_unanimity(self):
+        (self.root / "behavior-peer").write_text("retry")
+        p, run = self.start_review(retries=1)
+        result = self.exited(p, 0, run)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual([j["attempt"] for j in result["reviewers"]], [1, 2])
+        self.assertEqual(result["round"], 1)
+        self.assertTrue(all(v["evidence"].strip() for j in result["reviewers"] for v in j["votes"].values()))
+
+    def test_missing_duplicate_contradictory_or_timed_out_votes_block_delivery(self):
+        for mode in ("omit", "duplicate", "inconsistent", "slow", "reject"):
+            with self.subTest(mode=mode):
+                (self.root / "behavior-peer").write_text(mode)
+                p, run = self.start_review(rounds=1, timeout=1)
+                result = self.exited(p, 1, run)
+                self.assertEqual(result["status"], "failed")
+                self.assertEqual((self.root / "docs.md").read_text(), "before")
+                self.assertTrue((run / "results/docs.patch").is_file())
+                self.assertIn({"omit": "漏审", "duplicate": "重复", "inconsistent": "不一致",
+                               "slow": "未收到进程事件", "reject": "达到审查轮数上限"}[mode], result["result"])
+
+    def test_message_during_review_invalidates_all_prior_votes(self):
+        hold = self.root / "behavior-peer"
+        hold.write_text("wait")
+        p, run = self.start_review()
+        self.wait_for(lambda s: s["reviewers"][0]["status"] == "done")
+        self.call("send", "reviewer", "补充验证")
+        self.wait_for(lambda s: s["round"] == 2 and s["reviewers"][0]["status"] == "done")
+        self.assertEqual((self.root / "docs.md").read_text(), "before")
+        hold.unlink()
+        result = self.exited(p, 0, run)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["round"], 2)
+
     def test_ranked_tasks_and_independent_planning_are_actually_dispatched(self):
         self.plan["tasks"] = [
             dict(id="design", kind="planning", title="规划", brief="制定接口"),
@@ -376,9 +573,11 @@ Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dump
             dict(id="code", kind="complex", title="实现", brief="核对算法", depends_on=["docs"]),
             dict(id="audit", kind="review", title="复核", brief="检查边界", depends_on=["code"]),
         ]
+        self.plan["candidates"].append(candidate("planner", "delta", 3, 3))
         self.save_plan()
+        self.save_catalog()
         preview = self.call("check", *self.plan_args)
-        for task, model in [("design", "judge"), ("docs", "other"), ("code", "solver"), ("audit", "judge")]:
+        for task, model in [("design", "planner"), ("docs", "other"), ("code", "solver"), ("audit", "planner")]:
             row = next(line for line in preview.splitlines() if "@" + task in line)
             self.assertIn(f"{model} | xhigh | fast", row)
         self.assertIn("速度优先，智能次之", preview)
@@ -387,8 +586,9 @@ Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dump
         self.assertFalse(self.calls.exists())
         p, run = self.launch("start", *self.plan_args, "--plan-id", self.number(preview), "--confirm", "执行")
         self.assertEqual(self.exited(p, 0, run)["status"], "passed")
-        self.assertEqual([json.loads(x)[0] for x in self.calls.read_text().splitlines()],
-                         ["judge", "other", "solver", "judge", "judge"])
+        models = [json.loads(x)[0] for x in self.calls.read_text().splitlines()]
+        self.assertEqual(models[:4], ["planner", "other", "solver", "planner"])
+        self.assertCountEqual(models[4:], ["judge", "peer"])
         for line in (self.root / "flags").read_text().splitlines():
             argv, key = json.loads(line)
             self.assertFalse(key)
@@ -426,14 +626,15 @@ Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dump
         self.save_catalog()
         self.save_plan()
         preview = self.call("check", *self.plan_args)
-        for role, model in [("@docs", "b"), ("@verify", "d"), ("独立审查员 |", "c")]:
+        for role, model in [("@docs", "b"), ("@verify", "b"), ("@reviewer-1", "d"), ("@reviewer-2", "c")]:
             row = next(line for line in preview.splitlines() if role in line)
             self.assertIn(f"| {model} | xhigh | fast", row)
         self.call("check", *self.plan_args, "--reviewer-model", "a", code=2)
 
     def test_reserve_independent_family_without_overriding_explicit_assignment(self):
         self.plan["tasks"][0]["kind"] = "simple"
-        self.plan["candidates"] = [candidate("swift", "alpha", 1, 2), candidate("deep", "beta", 2, 1)]
+        self.plan["candidates"] = [candidate("swift", "alpha", 1, 2), candidate("deep", "beta", 2, 1),
+                                   candidate("inspector", "gamma", 3, 1)]
         self.save_catalog()
         self.save_plan()
         preview = self.call("check", *self.plan_args)
@@ -505,7 +706,8 @@ Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dump
         self.assertFalse(self.pending.exists())
         self.call(*confirmed, code=2)
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        self.assertEqual([c[0] for c in calls], ["other", "other", "judge"])
+        self.assertEqual([c[0] for c in calls[:2]], ["other", "other"])
+        self.assertCountEqual([c[0] for c in calls[2:]], ["judge", "peer"])
         for _, acceptance, risks in calls:
             self.assertEqual(acceptance, self.plan["acceptance"])
             self.assertEqual(risks, [self.plan["risks"]])
@@ -592,6 +794,10 @@ assert '同步' in (workspace / 'docs/architecture/project.json').read_text()
         self.assertIn("未确认 LikeC4", review(1))
         verdict = self.root / "verdict"
         verdict.write_text("updated")
+        dissent = self.root / "behavior-peer"
+        dissent.write_text("unaffected")
+        self.assertIn("图册结论不一致", review(1))
+        dissent.unlink()
         self.assertIn("未找到", review(1))
         verdict.write_text("unaffected")
         failure = self.root / "fail-check"
@@ -652,18 +858,20 @@ def request(secret, path, payload=None):
         self.env["SWARM_RELAY_API_KEY"] = "fixture-secret"
         self.remote = {
             "models": {"data": [{"id": slug, "owned_by": "provider"} for slug in
-                                ["writer", "reader", "review", "gpt-example"]]},
+                                ["writer", "reader", "review", "peer-review", "gpt-example"]]},
             "models?client_version=cpa": {"models": [
                 dict(slug="writer", supported_reasoning_levels=["high", "xhigh"]),
                 dict(slug="reader", supported_reasoning_levels=["medium", "high"]),
-                dict(slug="review", supported_reasoning_levels=["xhigh"], additional_speed_tiers=["fast"]),
+                dict(slug="review", supported_reasoning_levels=["high", "xhigh"], additional_speed_tiers=["fast"]),
+                dict(slug="peer-review", supported_reasoning_levels=["high", "xhigh"], additional_speed_tiers=["fast"]),
                 dict(slug="gpt-example", supported_reasoning_levels=["xhigh"]),
             ]},
         }
         (self.root / "catalog").write_text(json.dumps(self.remote))
-        self.plan["candidates"] = [candidate("relay:writer", "alpha", 2, 1),
-                                   candidate("relay:reader", "beta", 1, 3),
-                                   candidate("relay:review", "gamma", 3, 2)]
+        self.plan["candidates"] = [candidate("relay:writer", "alpha", 2, 3),
+                                   candidate("relay:reader", "beta", 1, 4),
+                                   candidate("relay:review", "gamma", 3, 1),
+                                   candidate("relay:peer-review", "epsilon", 4, 2)]
         self.plan["tasks"][1].update(model="relay:reader")
         self.save_plan()
         return ("--worker-model", "relay:writer", "--reviewer-model", "relay:review",
@@ -685,8 +893,9 @@ def request(secret, path, payload=None):
         flags = (self.root / "flags").read_text()
         self.assertNotIn("fixture-secret", flags)
         requests = [json.loads(line) for line in flags.splitlines()]
-        self.assertEqual(len(requests), 3)
-        expected = [("writer", "xhigh"), ("reader", "high"), ("review", "xhigh")]
+        self.assertEqual(len(requests), 4)
+        requests[2:] = sorted(requests[2:], key=lambda r: r[0][r[0].index("--model") + 1])
+        expected = [("writer", "xhigh"), ("reader", "high"), ("peer-review", "xhigh"), ("review", "xhigh")]
         for (argv, has_key), (model, effort) in zip(requests, expected):
             self.assertTrue(has_key)
             self.assertIn('model_provider="swarm_relay"', argv)
@@ -694,7 +903,7 @@ def request(secret, path, payload=None):
             self.assertIn('shell_environment_policy.exclude=["SWARM_RELAY_API_KEY"]', argv)
             self.assertEqual(argv[argv.index("--model") + 1], model)
             self.assertEqual(argv[argv.index("--effort") + 1], effort)
-            self.assertEqual("--service-tier" in argv, model == "review")
+            self.assertEqual("--service-tier" in argv, model in {"review", "peer-review"})
         self.assertEqual(len((self.root / "fetches").read_text().splitlines()), 4)
 
     def test_relay_new_host_requires_new_approval(self):
@@ -709,7 +918,7 @@ def request(secret, path, payload=None):
         self.relay_fixture()
         self.env["PATH"] = "/nonexistent"
         items = json.loads(self.call("models", "--json"))["models"]
-        self.assertEqual([m["model"] for m in items], ["reader", "review", "writer"])
+        self.assertEqual([m["model"] for m in items], ["peer-review", "reader", "review", "writer"])
         self.assertIn("xhigh", self.call("info", "writer"))
         self.assertEqual(len((self.root / "fetches").read_text().splitlines()), 2)
         self.call("refresh")
@@ -744,7 +953,8 @@ def request(secret, path, payload=None):
                              "--confirm", "执行")
         self.assertEqual(self.exited(p, 0, run)["status"], "passed")
         flags = [json.loads(line) for line in (self.root / "flags").read_text().splitlines()]
-        self.assertEqual([has_key for _, has_key in flags], [False, True, False])
+        self.assertEqual([has_key for _, has_key in flags[:2]], [False, True])
+        self.assertCountEqual([has_key for _, has_key in flags[2:]], [False, True])
 
 
 if __name__ == "__main__":

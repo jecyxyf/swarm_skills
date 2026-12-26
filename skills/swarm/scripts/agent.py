@@ -25,6 +25,11 @@ def schema(review, likec4=False):
         if likec4:
             fields["likec4"] = {"type": "string", "enum": ["updated", "unaffected", "stale"]}
         fields["revise"] = {"type": "array", "items": {"type": "string"}}
+        fields["items"] = {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"id": {"type": "string"}, "status": {"type": "string", "enum": ["pass", "revise"]},
+                           "evidence": {"type": "string"}},
+            "required": ["id", "status", "evidence"]}}
     else:
         fields["messages"] = {"type": "array", "items": {"type": "object",
             "properties": {"to": {"type": "string"}, "text": {"type": "string"}},

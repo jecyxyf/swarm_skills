@@ -5,13 +5,14 @@ if (key) sessionStorage.setItem('board',key);
 history.replaceState(null,'','/');
 const labels = new Map(Object.entries({
   starting:'准备中',running:'执行中',pending:'等待中',blocked:'受阻',paused:'已暂停',
-  reviewing:'审查中',done:'已完成',failed:'失败',stopped:'已停止',passed:'已通过'
+  reviewing:'审查中',done:'已完成',failed:'失败',stopped:'已停止',passed:'已通过',reported:'已上报，未验收'
 }));
-const doneStates = ['passed','failed','stopped'];
+const doneStates = ['passed','reported','failed','stopped'];
 let data, team=[], posts=[], current='overview', selected, toastTimer, lastRead=0;
 let frame=null, timer=null, honey=true, feedLimit=100, ending=false, failures=0;
 const member = id => team.find(m=>m.id===id);
-const display = id => id==='coordinator'?'总指挥':id==='all'?'全体成员':id==='reviewer'?'审查员':'@'+id;
+const display = id => id==='coordinator'?'总指挥':id==='all'?'全体成员':id==='reviewer'?'全体审查员':
+  id.startsWith('reviewer-')?'审查员 '+id.slice(9):'@'+id;
 const clock = at => new Date(at*1000).toLocaleTimeString('zh-CN',{hour12:false});
 function duration(n) {
   n=Math.max(0,Math.floor(n));
@@ -46,16 +47,15 @@ async function command(action,payload=null) {
 }
 function people(d) {
   const lead={id:'coordinator',title:d.goal,status:d.live&&d.status==='passed'?'done':d.status,model:'当前会话',summary:d.result};
-  const rows=[lead,...d.tasks];
-  if(!d.live) rows.push({id:'reviewer',title:'独立审查',summary:d.review,
-    status:d.status==='reviewing'?'running':d.status==='passed'?'done':doneStates.includes(d.status)?d.status:'pending'});
+  const rows=[lead,...d.tasks,...d.reviewers.map(j=>({...j,judge:true,title:'独立审查'}))];
   return rows.map(t=>{
-    const active=d.active[t.id], role=t.role||(t.id==='reviewer'?d.reviewer:d.workers);
+    const active=d.active[t.id], role=t.role||d.workers;
     const source=role.provider==='relay'?'中转 / '+role.owner:role.provider==='codex'?'本机 Codex':'';
     const status=d.status==='paused' && (active||t.status==='running')?'paused':t.status;
     const last=posts.findLast(e=>e.sender===t.id);
     const waiting=(t.depends_on||[]).filter(id=>d.tasks.find(x=>x.id===id)?.status!=='done');
-    return {...t,status,last, name:display(t.id),label:labels.get(status),
+    const label=t.judge?({done:'已通过',blocked:'要求返工',running:'审查中'})[status]:null;
+    return {...t,status,last, name:display(t.id),label:label||labels.get(status),
       model:t.model||[source,role.model,role.reasoning,role.service_tier].filter(Boolean).join(' · '),
       note:active?.note||(status==='pending' && waiting.length?'等待 '+waiting.map(display).join('、'):
         t.summary||t.brief||last?.body||t.title)};
@@ -76,7 +76,8 @@ function renderDetails() {
   const body=$('bio');
   body.replaceChildren(head);
   for (const [title,value] of [
-    ['任务',m.title],['模型',m.model],['当前进度',m.note],['说明',m.brief!==m.note?m.brief:''],
+    ['任务',m.title],['模型',m.model],['模型系列',m.role?.family],['方案中的智能排名',m.role?.intelligence],
+    ['当前进度',m.note],['说明',m.brief!==m.note?m.brief:''],
     ['依赖',m.depends_on?.map(display).join('、')],['文件',m.files?.join('\n')],
     ['最近发言',m.last && m.last.body!==m.note?m.last.body:'']
   ])if(value)body.append(el('h3','',title),el('p','',value));
@@ -99,7 +100,7 @@ function taskList() {
   const items=[];
   for(const status of ['blocked','failed','running','paused','pending','done','stopped']){
     if(filter && status!==filter)continue;
-    const tasks=team.filter(m=>m.status===status && m.id!=='coordinator' && (data.live||m.id!=='reviewer'));
+    const tasks=team.filter(m=>m.status===status && m.id!=='coordinator' && !m.judge);
     if(!tasks.length)continue;
     const group=el('section','group '+status);
     const header=el('h3','',labels.get(status));
@@ -124,26 +125,88 @@ function taskList() {
   }
   list.replaceChildren(...(items.length?items:[el('p','panel empty',data.tasks.length?'没有匹配的任务':'等待成员上报任务')]));
 }
+function reviewTable(judges,round) {
+  const box=el('div','panel review-table'), table=el('table'), head=table.createTHead().insertRow();
+  const column=(row,title,scope='col')=>{
+    const th=el('th','',title);
+    th.scope=scope;
+    row.append(th);
+    return th;
+  };
+  column(head,'审查内容');
+  for(const j of judges){
+    const b=button('link',display(j.id),()=>details(j.id));
+    b.append(el('b','',display(j.id)),el('span','',j.role.model));
+    column(head,'').append(b);
+  }
+  column(head,'逐项结论');
+  const body=table.createTBody();
+  for(const item of data.review_items){
+    const row=body.insertRow(), cell=column(row,'','row');
+    const kind=item.id.split(':')[0];
+    cell.append(el('small','',({task:'任务',file:'文件',acceptance:'验收',likec4:'图册'})[kind]),
+                el('span','',item.label));
+    let yes=0, rejected=false;
+    for(const j of judges){
+      const vote=j.votes[item.id], td=row.insertCell();
+      td.dataset.who=display(j.id);
+      if(!vote){
+        td.append(el('span','waiting',({failed:'失败',running:'审查中',stopped:'已停止'})[j.status]||'待审'));
+        continue;
+      }
+      const passed=vote.status==='pass';
+      if(passed)yes++;else rejected=true;
+      const evidence=el('details','vote '+(passed?'done':'failed'));
+      evidence.dataset.key=JSON.stringify([round,item.id,j.id]);
+      const label=item.id==='likec4'&&passed?(j.likec4==='updated'?'已同步':'无影响'):passed?'通过':'返工';
+      evidence.append(el('summary','',label),el('p','',vote.evidence));
+      td.append(evidence);
+    }
+    const split=item.id==='likec4' && yes===judges.length && new Set(judges.map(j=>j.likec4)).size>1;
+    const all=yes===judges.length && !split;
+    row.insertCell().append(el('span','tag '+(rejected||split?'failed':all?'done':'pending'),
+      split?'意见不一致':rejected?'返工':all?'全票通过':yes+' / '+judges.length+' 通过'));
+  }
+  box.append(table);
+  return box;
+}
+function reviewPanel(d) {
+  const panel=$('reviews');
+  panel.hidden=!d.reviewers.length;
+  if(panel.hidden)return;
+  const open=new Set([...panel.querySelectorAll('details[open]')].map(e=>e.dataset.key));
+  const offsets=[...panel.querySelectorAll('.review-table')].map(t=>[t.scrollLeft,t.scrollTop]);
+  const title=el('div','line heading');
+  title.append(el('h2','','逐项审查'),el('span','waiting','第 '+d.round+' 轮 · 需全员通过'));
+  panel.replaceChildren(title,reviewTable(d.reviewers,d.round));
+  if(d.last_rejection){
+    const prior=el('details','rejected'), r=d.last_rejection;
+    prior.dataset.key='prior'+r.round;
+    prior.append(el('summary','','第 '+r.round+' 轮返工意见'),reviewTable(r.reviewers,r.round));
+    panel.append(prior);
+  }
+  for(const e of panel.querySelectorAll('details'))e.open=open.has(e.dataset.key);
+  panel.querySelectorAll('.review-table').forEach((t,i)=>{if(offsets[i])t.scrollTo(...offsets[i]);});
+}
 function overview() {
   const d=data;
   const counts=s=>d.tasks.filter(t=>t.status===s).length;
   const total=d.tasks.length, complete=counts('done');
-  const units=total+(d.live?0:1);
-  const percent=units?Math.round(100*(complete+Number(!d.live&&d.status==='passed'))/units):0;
+  const reviewed=d.reviewers.filter(j=>j.status==='done').length;
+  const units=total+d.reviewers.length;
+  const percent=d.status==='passed'?100:units?Math.min(d.reviewers.length?99:100,Math.floor(100*(complete+reviewed)/units)):0;
   $('goal').textContent=d.goal;
   $('status').textContent=d.live && d.status==='passed'?'已完成':labels.get(d.status);
   $('status').className='tag '+d.status;
-  $('round').textContent=d.live?'外部协作':'第 '+d.round+' 轮';
+  $('round').textContent=d.reviewers.length?'第 '+d.round+' 轮':'仅上报进度，未验收';
   $('bar').setAttribute('aria-valuenow',percent);
   $('bar').firstElementChild.style.width=percent+'%';
   $('percent').textContent=percent+'%';
   const stats=[['done','已完成 '+complete+'/'+total],['running','执行中 '+counts('running')],['pending','等待 '+counts('pending')]];
   for(const s of ['blocked','failed','stopped'])if(counts(s))stats.push([s,labels.get(s)+' '+counts(s)]);
-  if(!d.live) {
-    const review=member('reviewer').status;
-    stats.push(['reviewing',review==='done'?'审查通过':review==='running'?'独立审查中':review==='pending'?'待审查':'审查'+labels.get(review)]);
-  }
+  if(d.reviewers.length)stats.push(['reviewing','审查员通过 '+reviewed+'/'+d.reviewers.length]);
   $('stats').replaceChildren(...stats.map(([s,v])=>el('span',s,v)));
+  reviewPanel(d);
   taskList();
   const lead=team[0], header=button('lead','总指挥',()=>details(lead.id));
   const desc=el('div','info');
@@ -186,6 +249,7 @@ function filters() {
   for(const [id,placeholder] of [['from','所有发件人'],['dest','所有收件人'],['to','全体成员']]){
     const s=$(id),prev=s.value;
     s.replaceChildren(new Option(placeholder,id==='to'?'all':''));
+    if(id!=='from'&&data.reviewers.length)s.add(new Option(display('reviewer'),'reviewer'));
     for(const name of names)if(id!=='to'||name!=='coordinator')s.add(new Option(display(name),name));
     if([...s.options].some(o=>o.value===prev))s.value=prev;
   }
@@ -301,6 +365,7 @@ function paint(d) {
   if(!changed)return;
   const sameTasks=data && !d.events.length && data.status===d.status &&
     JSON.stringify(data.tasks)===JSON.stringify(d.tasks) && data.limit===d.limit &&
+    JSON.stringify(data.reviewers)===JSON.stringify(d.reviewers) && data.round===d.round &&
     JSON.stringify(Object.values(data.active).map(a=>a.note))===JSON.stringify(Object.values(d.active).map(a=>a.note));
   for (const event of d.events) posts.push(event);
   data=d; team=people(d);

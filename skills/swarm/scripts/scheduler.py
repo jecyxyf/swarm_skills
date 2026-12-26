@@ -7,6 +7,7 @@ from board import SKILL, FINISHED
 from monitor import Monitor
 import relay
 import handbook
+import reviews
 
 DEMO = {
     "goal": "Rattle 项目 · 开发环境验收",
@@ -24,6 +25,8 @@ class DemoJob:
     def __init__(self, board, key, task, prompt, role, cwd):
         self.key, self.cwd, self.task = key, cwd, task
         self.review = task is None
+        if self.review:
+            self.checks = json.loads(prompt.splitlines()[-1])["review_items"]
         self.started = self.last = time.monotonic()
         self.tokens, self.note = 0, "准备演示"
         self.duration = 4 if self.review else {"setup": 6, "docs": 9, "build": 7, "smoke": 5}[task["id"]]
@@ -35,9 +38,15 @@ class DemoJob:
         if ratio < 1:
             return None
         if self.review:
-            if self.key == "review-1-1":
-                return {"status": "revise", "summary": "请补充 bin/program 为独立文件的验证依据。", "revise": ["smoke"]}
-            return {"status": "pass", "summary": "演示验收通过，四项检查的证据齐全。", "revise": []}
+            reject = self.key == "review-1-reviewer-2-1"
+            items = []
+            for check in self.checks:
+                redo = reject and check["id"] == "task:smoke"
+                items.append(dict(id=check["id"], status="revise" if redo else "pass",
+                                  evidence="缺少独立文件验证" if redo else "演示依据齐全"))
+            return dict(status="revise" if reject else "pass", items=items,
+                        summary="请补充独立文件验证。" if reject else "演示检查通过。",
+                        revise=["smoke"] if reject else [])
         tid = self.task["id"]
         summary = {"setup": "工具链路径检查完毕。", "docs": "两份技能和开发指南已核对。",
                    "build": "已核对 build.sh 输出目录。", "smoke": "程序输出 Hello, Rattle!"} [tid]
@@ -61,7 +70,7 @@ class Scheduler:
         self.space = Workspace(board.path, data["tasks"], data["writes"])
         self.monitor = Monitor(cfg["scheduler"]["stall_timeout_seconds"])
         self.policy = cfg["scheduler"]
-        self.review_attempt = 0
+        self.judges = {j["id"]: j for j in data["reviewers"]}
         self.stop_requested = False
         self.recheck = set()
         self.recheck_review = False
@@ -75,60 +84,61 @@ class Scheduler:
         self.post("coordinator", result)
         self.board.save(self.d)
 
-    def context(self, task):
-        dest = task["id"] if task else "reviewer"
+    def context(self, task, dest):
         role = "worker" if task else "reviewer"
-        messages = [e for e in self.board.read()["events"] if e["dest"] in ("all", dest)]
+        recipients = {"all", dest} if task else {"all", dest, "reviewer"}
+        messages = [e for e in self.board.read()["events"] if e["dest"] in recipients
+                    and (task or e["sender"] not in self.judges)]
         brief = {"goal": self.d["goal"], "task": task, "tasks": self.d["tasks"],
                  "acceptance": self.d.get("acceptance", []), "risks": self.d.get("risks", []),
                  "approved_files": task["files"] if task and self.d["writes"] else [],
                  "previous_review": self.d["review"], "messages": messages[-25:]}
+        if not task:
+            brief.update(reviewer_id=dest, round=self.d["round"], review_items=self.d["review_items"])
         if self.d.get("likec4"):
             brief["likec4"] = "需核对源码和图册。独立审查提供 updated、unaffected 或 stale 及具体依据。"
             if task and task["files"]:
                 brief["likec4_sync"] = str(handbook.ROOT / handbook.BOOK / "工具/sync.mjs")
         return (SKILL / "prompts" / (role + ".md")).read_text() + "\n" + json.dumps(brief, ensure_ascii=False)
 
-    def launch(self, task=None):
+    def launch(self, member):
+        dest = member["id"]
+        member["attempt"] += 1
+        member["status"] = "running"
+        task = self.tasks.get(dest)
         if task is None:
-            self.review_attempt += 1
-            key = f"review-{self.d['round']}-{self.review_attempt}"
-            dest = "reviewer"
+            key = f"review-{self.d['round']}-{dest}-{member['attempt']}"
             self.d["status"] = "reviewing"
             self.post("coordinator", f"开始第 {self.d['round']} 轮独立审查", dest)
         else:
-            task["attempt"] += 1
-            task["status"] = "running"
-            key = f"work-{task['id']}-{task['attempt']}"
-            dest = task["id"]
+            key = f"work-{dest}-{task['attempt']}"
             self.post("coordinator", task["title"], dest)
         cwd = self.space.make(key, task)
-        role = task.get("role", self.cfg["workers"]) if task else self.cfg["reviewer"]
+        role = member.get("role", self.cfg["workers"])
         cls = DemoJob if self.d["demo"] else Job
         extra = {"likec4": True} if self.d.get("likec4") and task is None else {}
-        self.jobs[dest] = cls(self.board, key, task, self.context(task), role, cwd, **extra)
+        self.jobs[dest] = cls(self.board, key, task, self.context(task, dest), role, cwd, **extra)
 
-    def fail_job(self, job, error):
+    def fail_job(self, dest, job, error):
         task = job.task
-        dest = task["id"] if task else "reviewer"
-        retries = task["failures"] if task else self.review_attempt - 1
+        member = task or self.judges[dest]
+        retries = task["failures"] if task else member["attempt"] - 1
         reason = str(error)[:600]
         self.post(dest, reason, "coordinator")
         if not self.d["demo"] and job.role["provider"] == "relay":
             try:
                 relay.recheck(job.role, refresh=True)
             except (ValueError, OSError) as exc:
-                if task:
-                    task.update(status="failed", summary=reason)
+                member.update(status="failed", summary=reason)
                 self.finish("failed", f"{dest} 调用失败，中转模型需重新确认。{exc}")
                 return
         if retries >= self.policy["max_retries"]:
-            if task:
-                task.update(status="failed", summary=reason)
+            member.update(status="failed", summary=reason)
             self.finish("failed", dest + " 达到重试上限。" + reason)
             return
+        member.update(status="pending", summary=reason)
         if task:
-            task.update(status="pending", failures=retries + 1, summary=reason)
+            task["failures"] = retries + 1
             if self.policy["auto_scale"] and isinstance(error, TimeoutError):
                 self.capacity = max(1, self.capacity // 2)
                 self.post("coordinator", f"暂时将并发降至 {self.capacity}，成功后逐步恢复。")
@@ -144,51 +154,79 @@ class Scheduler:
                 if item["id"] not in ids:
                     self.space.patches.pop(item["id"], None)
 
-    def accept(self, job, result):
+    def accept(self, dest, job, result):
         task = job.task
+        if not task:
+            judge = self.judges[dest]
+            judge.update(reviews.validate(self.d, result))
+            self.post(dest, judge["summary"])
+            return
         summary = result["summary"].strip()
         if not summary:
             raise ValueError("任务缺少结果说明")
-        if task:
-            if result["status"] != "done":
-                raise RuntimeError(summary)
-            self.space.collect(task, job.cwd)
-            task.update(status="done", summary=summary[:6000])
-            self.capacity = min(self.d["limit"], self.capacity + 1)
-            self.post(task["id"], summary)
-            for msg in result.get("messages", [])[:10]:
-                if msg["to"] in ("all", "reviewer") or msg["to"] in self.tasks:
-                    self.post(task["id"], msg["text"], msg["to"])
-            if task["id"] in self.recheck:
-                self.recheck.remove(task["id"])
-                self.invalidate({task["id"]})
-            return
-        self.d["review"] = summary
-        self.post("reviewer", summary)
-        if self.recheck_review or any(t["status"] != "done" for t in self.tasks.values()):
-            self.recheck_review = False
-            self.d["status"] = "running"
-            self.review_attempt = 0
-            return
-        if result["status"] == "pass" and result["revise"] == []:
-            if self.d.get("likec4"):
-                handbook.validate(job.cwd, self.d["tasks"], result)
-                self.post("coordinator", "汇总工作树的 LikeC4 检查通过。")
-            self.space.apply()
-            self.finish("passed", summary)
-            return
-        ids = set(result["revise"])
-        if result["status"] != "revise" or not ids or not ids.issubset(self.tasks):
-            raise ValueError("审查结果缺少有效的返工任务 ID")
-        if self.d["round"] >= self.policy["max_review_rounds"]:
-            self.finish("failed", "达到审查轮数上限，未应用补丁。" + summary)
-            return
-        for tid in ids:
-            self.post("reviewer", "返工要求 · " + summary, tid)
-        self.invalidate(ids)
+        if result["status"] != "done":
+            raise RuntimeError(summary)
+        self.space.collect(task, job.cwd)
+        task.update(status="done", summary=summary[:6000])
+        self.capacity = min(self.d["limit"], self.capacity + 1)
+        self.post(task["id"], summary)
+        for msg in result.get("messages", [])[:10]:
+            if msg["to"] in ("all", "reviewer") or msg["to"] in self.tasks or msg["to"] in self.judges:
+                self.post(task["id"], msg["text"], msg["to"])
+        if task["id"] in self.recheck:
+            self.recheck.remove(task["id"])
+            self.invalidate({task["id"]})
+
+    def restart_review(self):
+        for dest in self.judges:
+            job = self.jobs.pop(dest, None)
+            if job:
+                job.stop()
+                self.judges[dest]["status"] = "stopped"
+                self.d["tokens"] += job.tokens
+                self.space.release(job.cwd)
         self.d["round"] += 1
         self.d["status"] = "running"
-        self.review_attempt = 0
+        self.recheck_review = False
+        reviews.reset(self.d)
+
+    def review(self):
+        rejected = [j for j in self.judges.values() if j["revise"]]
+        if rejected:
+            self.d["review"] = reviews.feedback(rejected)
+            if self.d["round"] >= self.policy["max_review_rounds"]:
+                self.finish("failed", "达到审查轮数上限，未应用补丁。" + self.d["review"])
+                return
+            for judge in rejected:
+                for tid in judge["revise"]:
+                    self.post(judge["id"], "返工要求 · " + reviews.feedback([judge]), tid)
+            self.invalidate({tid for j in rejected for tid in j["revise"]})
+            self.restart_review()
+            return
+
+        for judge in self.judges.values():
+            if judge["status"] == "pending":
+                self.launch(judge)
+        if self.jobs:
+            return
+        if not reviews.unanimous(self.d):
+            self.finish("failed", "未获全体审查员逐项一致通过，或图册结论不一致，未应用补丁。")
+            return
+
+        if self.d.get("likec4"):
+            workspace = self.space.make(f"handbook-{self.d['round']}", None)
+            try:
+                handbook.validate(workspace, self.d["tasks"], self.d["reviewers"][0])
+            finally:
+                self.space.release(workspace)
+            self.post("coordinator", "汇总工作树的 LikeC4 检查通过。")
+        # Do not apply if a stop, pause or change arrived while the last votes were checked.
+        with self.board.mailbox() as rows:
+            if rows or self.stop_requested:
+                return
+            self.space.apply()
+            self.d["review"] = reviews.feedback(self.judges.values())
+            self.finish("passed", f"{len(self.judges)} 名审查员逐项一致通过。\n" + self.d["review"])
 
     def handle(self, action, payload):
         if action == "stop":
@@ -214,10 +252,12 @@ class Scheduler:
             self.post("coordinator", payload["text"], dest)
             if dest in self.tasks:
                 self.invalidate({dest})
-            if "reviewer" in self.jobs:
+            if self.d["status"] == "reviewing" or (self.monitor.paused_at and self.before_pause == "reviewing"):
                 self.recheck_review = True
 
     def tick(self):
+        if self.recheck_review:
+            self.restart_review()
         for dest, job in list(self.jobs.items()):
             try:
                 result = job.poll()
@@ -226,26 +266,24 @@ class Scheduler:
                     continue
             except (ValueError, KeyError, RuntimeError, TimeoutError) as exc:
                 job.stop()
-                self.fail_job(job, exc)
+                self.fail_job(dest, job, exc)
             else:
                 del self.jobs[dest]
                 try:
-                    self.accept(job, result)
+                    self.accept(dest, job, result)
                 except (ValueError, TypeError, KeyError, AttributeError) as exc:
-                    self.fail_job(job, exc)
+                    self.fail_job(dest, job, exc)
                 except RuntimeError as exc:
                     if not job.task:
                         raise
-                    self.fail_job(job, exc)
+                    self.fail_job(dest, job, exc)
             self.jobs.pop(dest, None)
             self.d["tokens"] += job.tokens
             self.space.release(job.cwd)
             if self.d["status"] in FINISHED:
                 return
-        if "reviewer" in self.jobs:
-            return
         if all(t["status"] == "done" for t in self.tasks.values()):
-            self.launch()
+            self.review()
             return
         for task in self.tasks.values():
             if len(self.jobs) >= self.capacity:
@@ -283,7 +321,7 @@ class Scheduler:
             for path in list(self.space.paths):
                 self.space.release(path)
             self.d["active"] = {}
-            for task in self.tasks.values():
+            for task in [*self.tasks.values(), *self.judges.values()]:
                 if task["status"] == "running":
                     task["status"] = "stopped"
             self.board.save(self.d)

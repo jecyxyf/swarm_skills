@@ -10,11 +10,12 @@ import tempfile
 import time
 
 import approval
+import reviews
 
 SKILL = Path(__file__).resolve().parents[1]
 ROOT = SKILL.parents[2]
 STATE = SKILL / ".state"
-FINISHED = {"passed", "failed", "stopped"}
+FINISHED = {"passed", "reported", "failed", "stopped"}
 RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 MAILBOX_LOCK = "commands.lock"
 TEMP_PREFIX = ".swarm-tmp-"
@@ -68,7 +69,7 @@ def interrupted(data):
 def mark_stopped(data):
     data.update(status="stopped", active={}, ended=data["updated"],
                 result="上次看板异常退出，下次启动时清理临时数据。")
-    for task in data["tasks"]:
+    for task in [*data["tasks"], *data.get("reviewers", [])]:
         if task["status"] == "running":
             task["status"] = "stopped"
 
@@ -109,10 +110,7 @@ class Board:
         # Save member states alongside the message for point-in-time replay.
         event["states"] = {task["id"]: task["status"] for task in self.data["tasks"]}
         event["states"]["coordinator"] = self.data["status"]
-        if not self.data.get("live"):
-            event["states"]["reviewer"] = {
-                "reviewing": "running", "passed": "done", "failed": "failed", "stopped": "stopped"
-            }.get(self.data["status"], "pending")
+        event["states"].update({j["id"]: j["status"] for j in self.data["reviewers"]})
         if self.data["status"] == "paused":
             for name in self.data["active"]:
                 event["states"][name] = "paused"
@@ -170,6 +168,11 @@ class Board:
                 raise ValueError("协作即将结束")
             names = {p["id"] for cmd, p in rows if cmd == "update"}
             self.validate(data, action, payload, names)
+            if action == "review":
+                if names or any(cmd == "review" and (p["id"] == payload["id"] or p["verdict"]["revise"])
+                                for cmd, p in rows):
+                    raise ValueError("有待处理的变更或已投票，请查看 status 后再上报")
+                payload["verdict"] = reviews.validate(data, payload.pop("report"))
             if action == "scale" and not data["demo"]:
                 if any(cmd == "scale" for cmd, _ in rows):
                     raise ValueError("正在调整人数，请等本次调整生效。")
@@ -184,17 +187,30 @@ class Board:
             raise ValueError("本次协作已结束")
         live = data.get("live", False)
         allowed = {"send", "open", "stop"}
-        allowed.update({"update", "finish"} if live else {"pause", "resume", "scale"})
+        allowed.update({"update", "finish", "review"} if live else {"pause", "resume", "scale"})
         if action not in allowed:
             raise ValueError("当前模式不支持该操作")
+        judges = {j["id"]: j for j in data["reviewers"]}
+        if action == "update" and judges:
+            task = next((t for t in data["tasks"] if t["id"] == payload["id"]), None)
+            if (not task or payload["model"] != task["role"]["model"]
+                    or payload["title"] not in (None, task["title"])):
+                raise ValueError("请按原计划上报任务 ID、--model 和标题")
+        if action == "review":
+            judge = judges.get(payload["id"])
+            if (not judge or payload["model"] != judge["role"]["model"]
+                    or payload["round"] != data["round"] or data["status"] != "reviewing"
+                    or judge["status"] != "pending"):
+                raise ValueError("任务未就绪、审查员或轮次不符，或已投票。请先查看 status")
         if action == "scale" and (type(payload) is not int or not 1 <= payload <= data["cap"]):
             raise ValueError("执行员人数应在 1 和本次授权上限之间。超过上限需重新预检和确认。")
         if action == "send":
             names.update(x["id"] for x in data["tasks"])
+            names.update(judges)
             if "sender" in payload and (not live or payload["sender"] not in names):
                 raise ValueError("请选择通用看板中已注册的成员")
             names.add("all")
-            if not live:
+            if judges:
                 names.add("reviewer")
             if payload["to"] not in names:
                 raise ValueError("收件人须为已有成员或 all")

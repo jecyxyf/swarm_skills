@@ -6,6 +6,7 @@
     "service_tier": "auto"
   },
   "reviewer": {
+    "count": 2,
     "model": "auto",
     "reasoning": "auto",
     "service_tier": "auto"

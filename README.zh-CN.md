@@ -116,7 +116,7 @@ try:
     subprocess.run(cli + ["update", "probe", "done", "上报成功"], check=True, timeout=5)
     subprocess.run(cli + ["finish", "自检完成"], check=True, timeout=5)
     out, _ = p.communicate(timeout=10)
-    if p.returncode or json.loads(out)["status"] != "passed":
+    if p.returncode or json.loads(out)["status"] != "reported":
         sys.exit("看板自检未通过")
     print("项目路径正确，看板页面、上报和关闭均通过")
 finally:
@@ -137,9 +137,11 @@ PY
 | `$likec4 plan` · `$likec4 archive` | 制定本阶段计划，按要求归档已验收阶段 |
 | `$likec4 sync` · `$likec4 check` · `$likec4 export` | 同步源码变更、只读核对、导出离线网页和图片 |
 
-在使用模板的项目中，Swarm 先判断哪些图册内容需要同步。自动调度写入任务前，请确保 Git 版本包含图册登记表、工具、生成的模型、索引和布局。工作树复用主项目的依赖。独立审查员说明改动影响，汇总工作树通过图册检查后才应用补丁。总指挥按授权范围导出网页和图片，核对后交付。通用看板由当前平台执行相同的验收流程。
+在使用模板的项目中，Swarm 先判断哪些图册内容需要同步。自动调度写入任务前，请确保 Git 版本包含图册登记表、工具、生成的模型、索引和布局。工作树复用主项目的依赖。全体独立审查员逐项通过且对图册影响判断一致，汇总工作树通过图册检查后才应用补丁。总指挥按授权范围导出网页和图片，核对后交付。通用看板由当前平台执行相同的验收流程。
 
 - **看演示**　在 Git 项目里说“用 swarm 演示两人协作”。也可在项目根目录运行 `python3 .agents/skills/swarm/scripts/swarm.py demo --workers 2`。演示使用模拟数据。
+- **全票验收**　至少两个不同模型独立审查。每个模型都须来自任务方以外的系列，且有依据证明强于最强任务模型。用 `--reviewers N` 增加人数。所有审查员逐项核对全部任务、文件和验收标准。一票否决就返工，全员重新审查。漏审、超时或缺少合格模型时均不能交付。详见[选模要求](skills/swarm/references/selection.md)。
+- **其他平台**　`live --goal` 仅上报进度，结束状态为 `reported`。正式验收使用 [`live --plan` 和 `review`](skills/swarm/references/dashboard.md)，由当前平台核实模型身份并上报真实结论。每项全票通过才可获得 `passed`。
 - **正式协作**　说“用 swarm 检查这个项目，先给我分工和审查方案”。按 [SKILL.md](skills/swarm/SKILL.md) 等用户单独回复“执行”后再启动。内置自动调度还需 Git、可用的 Codex CLI 和相应模型权限。看板自检不验证这些权限。
 
 [MIT 许可证](LICENSE)
