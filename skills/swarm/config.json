@@ -1,0 +1,23 @@
+{
+  "workers": {
+    "max": 8,
+    "model": "auto",
+    "reasoning": "auto",
+    "service_tier": "auto"
+  },
+  "reviewer": {
+    "model": "auto",
+    "reasoning": "auto",
+    "service_tier": "auto"
+  },
+  "scheduler": {
+    "auto_scale": true,
+    "max_retries": 2,
+    "max_review_rounds": 3,
+    "stall_timeout_seconds": 300
+  },
+  "dashboard": {
+    "host": "127.0.0.1",
+    "port": 0
+  }
+}

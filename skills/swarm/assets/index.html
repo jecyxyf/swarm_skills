@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Swarm · 协作看板</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/hive.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <strong class="logo"><svg viewBox="0 0 36 36" width="28" height="28" aria-hidden="true"><path fill="#f1ab31" d="m18 1 8 4.5v9L18 19l-8-4.5v-9z"/><path fill="#ed8541" d="m9 17 8 4.5v9L9 35l-8-4.5v-9z"/><path fill="#ffcb55" d="m27 17 8 4.5v9L27 35l-8-4.5v-9z"/></svg>Swarm</strong>
+    <span id="project"></span><code id="branch"></code><span id="demo" hidden>演示</span>
+    <span class="push"></span><span id="connection" role="status">连接中</span>
+    <button id="pause" hidden>暂停</button><button id="stop">停止</button>
+  </div>
+  <nav class="wrap" aria-label="看板页面">
+    <button data-tab="overview" aria-current="page">总览</button>
+    <button data-tab="board">消息 <small id="countPosts"></small></button>
+    <button data-tab="members">成员 <small id="countMembers"></small></button>
+    <button data-tab="graph">关系图</button>
+  </nav>
+</header>
+<main class="wrap">
+  <section id="overview" class="view">
+    <div class="panel summary">
+      <div class="line"><span id="status" class="tag"></span><span id="round"></span><span class="push"></span><time id="elapsed"></time></div>
+      <h1 id="goal">正在读取协作目标…</h1>
+      <div id="progress"><div id="bar" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100"><div></div></div><strong id="percent"></strong></div>
+      <div id="stats"></div>
+    </div>
+    <div class="columns">
+      <div><div class="line heading"><h2>任务进度</h2><span class="push"></span>
+        <select id="taskFilter" aria-label="筛选任务"><option value="">全部任务</option><option value="running">执行中</option><option value="pending">等待中</option><option value="blocked">受阻</option><option value="done">已完成</option><option value="failed">失败</option></select>
+      </div><div id="tasks"></div></div>
+      <aside>
+        <div class="line heading"><h2>团队</h2><span class="push"></span><button class="link" data-go="members">查看成员 →</button></div>
+        <div class="panel" id="team"></div>
+        <div class="line heading"><h2>最新动态</h2><span class="push"></span><button class="link" data-go="board">全部消息 →</button></div>
+        <div id="recent" class="panel"></div>
+      </aside>
+    </div>
+  </section>
+  <section id="board" class="view" hidden>
+    <div class="tools">
+      <input type="search" id="search" placeholder="搜索消息或成员" aria-label="搜索消息">
+      <select id="from" aria-label="按发件人筛选"></select>
+      <select id="dest" aria-label="按收件人筛选"></select>
+      <label><input type="checkbox" id="follow" checked> 跟随最新</label>
+    </div>
+    <div id="feed" role="log" aria-label="协作消息"></div>
+    <button id="latest" hidden>↓ 最新消息</button>
+    <form id="send" class="panel">
+      <div class="line"><select id="to" aria-label="选择收件人"></select><span id="delivery"></span></div>
+      <div class="line"><input id="text" maxlength="2000" placeholder="发送消息…" required aria-label="消息内容"><button class="primary">发送 ↑</button></div>
+    </form>
+  </section>
+  <section id="members" class="view" hidden>
+    <div class="tools"><input type="search" id="find" aria-label="查找成员" placeholder="搜索成员、任务或模型">
+      <div class="line" id="scale">并发上限 <button id="minus" aria-label="减少并发">−</button><b id="limit"></b><button id="plus" aria-label="增加并发">+</button></div>
+    </div>
+    <div id="roster"></div>
+  </section>
+  <section id="graph" class="view" hidden>
+    <div class="tools player">
+      <div class="line"><button id="first" aria-label="第一条">|‹</button><button id="prev" aria-label="上一条">‹</button>
+        <button id="play" aria-label="播放或暂停回放">▶</button><button id="next" aria-label="下一条">›</button></div>
+      <input id="position" type="range" min="1" value="1" max="1" aria-label="消息回放进度">
+      <code id="frame"></code><button id="now">实时</button>
+    </div>
+    <div class="panel chart">
+      <div class="line chart-head"><div class="switch"><button id="honey" aria-pressed="true">蜂巢</button><button id="links" aria-pressed="false">消息连线</button></div>
+        <span class="push"></span><span id="chart-note"></span>
+      </div>
+      <div id="map"></div>
+      <div id="caption"></div>
+    </div>
+  </section>
+  <footer class="line"><span id="source"></span><span class="push"></span><span id="tokens"></span><code id="id"></code></footer>
+</main>
+<dialog id="detail"><div class="line"><h2>成员详情</h2><span class="push"></span><button id="close" aria-label="关闭详情">×</button></div>
+  <div id="bio"></div><div class="line"><button id="history">查看发言</button><button class="primary" id="contact">发消息</button></div>
+</dialog>
+<dialog id="confirm"><h2>停止本次协作？</h2><p id="warning"></p><div class="line"><button id="cancel">取消</button><button id="yes">确认停止</button></div></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
