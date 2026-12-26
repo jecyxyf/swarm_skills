@@ -1,0 +1,16 @@
+{
+  "name": "architecture-handbook",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npm run sync && likec4 start",
+    "sync": "node 工具/sync.mjs",
+    "check": "node 工具/sync.mjs --check && likec4 validate --max-warnings 0",
+    "build": "npm run sync && npm run check && likec4 build --output-single-file -o dist",
+    "export": "npm run build && node 工具/export.mjs"
+  },
+  "devDependencies": {
+    "likec4": "1.61.1",
+    "playwright": "1.64.1"
+  }
+}

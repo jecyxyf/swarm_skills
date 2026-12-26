@@ -1,0 +1,4 @@
+interface:
+  display_name: "LikeC4"
+  short_description: "按项目模板维护中文架构图、接口手册、通讯协议和四段式开发计划"
+  default_prompt: "用 $likec4 check 对照源码只读检查当前图册，列出差异和证据。"

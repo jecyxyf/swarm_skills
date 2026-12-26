@@ -1,0 +1,9 @@
+{
+  "summary": "按图中三步填写项目资料，运行 npm run sync 后生成第一张架构图。",
+  "sourceRoot": "../..",
+  "programs": [],
+  "resources": [],
+  "links": [],
+  "protocols": [],
+  "plans": []
+}

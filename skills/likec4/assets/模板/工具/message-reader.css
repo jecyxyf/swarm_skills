@@ -1,0 +1,119 @@
+/* 卡片和右上角的详情按钮都打开对应报文。导出的静态图不带按钮。 */
+.react-flow__node[data-id^="wire_"]:not([data-testid="export-page"] *) {
+  cursor: pointer;
+  [data-likec4-node-title] { padding-right: 68px; }
+  .details-button { display: block; top: 12px; right: 14px; }
+  .details-button button {
+    width: 64px;
+    height: 30px;
+    border: 1px solid #ffffff70;
+    border-radius: 7px;
+    background: #ffffff14;
+    color: white;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .details-button button span { display: none; }
+  .details-button button::before { content: "JSON"; font: 600 16px/1 ui-monospace, monospace; }
+  &:is(:hover, :focus-visible) .details-button button { background: white; color: #134c75; }
+}
+
+#packet-dialog {
+  --ink: #142840;
+  --muted: #586b81;
+  --line: #e4eaf1;
+  --mono: ui-monospace, "Liberation Mono", "Noto Sans Mono CJK SC", monospace;
+  --accent: #40489b;
+  --tint: #ecedff;
+  &[data-kind="reply"] { --accent: #135f9c; --tint: #e5f3ff; }
+  &[data-kind="notice"] { --accent: #07685e; --tint: #dcf7f0; }
+  position: fixed;
+  inset: 0;
+  padding: 0;
+  margin: auto;
+  width: min(1110px, 95vw);
+  max-width: none;
+  max-height: 90vh;
+  max-height: 90dvh;
+  overflow: hidden;
+  background: #fff;
+  color: var(--ink);
+  border: 0;
+  border-radius: 16px;
+  box-shadow: 0 24px 100px #08142950;
+  font: 15px/1.5 system-ui, "Noto Sans CJK SC", sans-serif;
+  text-align: left;
+  color-scheme: light;
+  &[open] { display: flex; flex-direction: column; }
+  &::backdrop { background: rgb(12 25 46 / 54%); backdrop-filter: blur(3px); }
+  h2, h3, pre { margin: 0; }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    cursor: pointer;
+    color: inherit;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font: 550 14px/1.2 system-ui, sans-serif;
+    background: transparent;
+  }
+  button:focus-visible { outline: 3px solid #52a8ff; outline-offset: 2px; }
+  svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+  header { position: relative; padding: 22px 76px 20px 26px; border-bottom: 1px solid var(--line); }
+  .aw-close { position: absolute; right: 21px; top: 21px; width: 36px; height: 36px; color: var(--muted); }
+  .aw-close svg { width: 21px; height: 21px; }
+  .aw-close:hover { background: #f2f6fb; color: var(--ink); }
+  .aw-title, #packet-dialog-context { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .aw-kind { border-radius: 6px; padding: 4px 10px; color: var(--accent); background: var(--tint); font-size: 14px; font-weight: 650; }
+  h2 { font: 700 23px/1.25 var(--mono); overflow-wrap: anywhere; }
+  #packet-dialog-context { margin-top: 10px; font-size: 14px; color: var(--muted); }
+  .aw-direction { font-weight: 650; color: var(--accent); }
+  #packet-dialog-context span + span { border-left: 1px solid #c8d3e1; padding-left: 12px; }
+  .aw-body {
+    display: grid;
+    grid-template-columns: 1.06fr 1fr;
+    overflow: auto;
+    overscroll-behavior: contain;
+    user-select: text;
+  }
+  section { min-width: 0; padding: 0 24px 22px; }
+  .aw-data { background: #102037; color: #e1ebff; }
+  .aw-toolbar, .aw-fields h3 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 62px;
+    border-bottom: 1px solid var(--line);
+  }
+  .aw-toolbar { border-color: #ffffff2a; }
+  h3 { font-size: 16px; font-weight: 650; }
+  h3 span { margin-left: 6px; font: 600 13px var(--mono); color: #94a9c5; }
+  .aw-copy { padding: 8px 12px; color: white; border-color: #ffffff45; background: #ffffff0e; }
+  .aw-copy:hover { background: #ffffff22; }
+  pre, pre code { display: block; font: 14px/1.75 var(--mono); color: #d0dcf0; white-space: pre-wrap; overflow-wrap: anywhere; background: none; padding: 0; }
+  pre { margin-top: 15px; }
+  .aw-key { color: #92c9ff; }
+  .aw-string { color: #88e9c1; }
+  .aw-literal { color: #ffcd88; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; line-height: 1.45; }
+  th, td { padding: 9px 0; text-align: left; overflow-wrap: anywhere; }
+  tr + tr { border-top: 1px solid #eef1f6; }
+  th { font: 600 13px/1.5 var(--mono); color: var(--accent); width: 43%; padding-right: 12px; }
+  td { color: #334960; }
+}
+@media (max-width: 940px) {
+  #packet-dialog {
+    .aw-body { grid-template-columns: minmax(0,1fr); }
+    section { padding-inline: 18px; }
+    header { padding: 16px 52px 14px 18px; }
+    .aw-title { gap: 6px 10px; }
+    h2 { font-size: 18px; }
+    .aw-close { top: 12px; right: 12px; }
+    #packet-dialog-context { font-size: 13px; gap: 4px 8px; }
+    #packet-dialog-context span + span { padding-left: 8px; }
+    #packet-dialog-context .aw-example { flex-basis: 100%; border-left: 0; padding-left: 0; }
+    pre, pre code { font-size: 13px; line-height: 1.6; }
+  }
+}

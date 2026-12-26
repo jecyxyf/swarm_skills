@@ -1,0 +1,12 @@
+specification {
+  color ocean #155C99
+  color pine #116965
+  element program { style { color indigo size lg } }
+  element resource { style { color pine size lg } }
+  element part { style { color blue size lg } }
+  element folder { style { color slate border solid opacity 6% padding xs } }
+  element apiFile { style { color ocean size sm padding xs textSize lg } }
+  element phaseCard { style { color blue size lg textSize md } }
+  element packet { style { color blue size lg textSize lg } }
+  element collection { style { color slate } }
+}

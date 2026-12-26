@@ -1,0 +1,14 @@
+{
+  "$schema": "https://likec4.dev/schemas/config.json",
+  "name": "handbook",
+  "title": "项目架构图册",
+  "exclude": [
+    "**/node_modules/**",
+    "**/dist/**"
+  ],
+  "styles": {
+    "customCss": [
+      "./工具/styles.css"
+    ]
+  }
+}

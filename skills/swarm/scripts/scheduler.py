@@ -6,6 +6,7 @@ from agent import Job, Workspace
 from board import SKILL, FINISHED
 from monitor import Monitor
 import relay
+import handbook
 
 DEMO = {
     "goal": "Rattle 项目 · 开发环境验收",
@@ -82,6 +83,10 @@ class Scheduler:
                  "acceptance": self.d.get("acceptance", []), "risks": self.d.get("risks", []),
                  "approved_files": task["files"] if task and self.d["writes"] else [],
                  "previous_review": self.d["review"], "messages": messages[-25:]}
+        if self.d.get("likec4"):
+            brief["likec4"] = "需核对源码和图册。独立审查提供 updated、unaffected 或 stale 及具体依据。"
+            if task and task["files"]:
+                brief["likec4_sync"] = str(handbook.ROOT / handbook.BOOK / "工具/sync.mjs")
         return (SKILL / "prompts" / (role + ".md")).read_text() + "\n" + json.dumps(brief, ensure_ascii=False)
 
     def launch(self, task=None):
@@ -100,7 +105,8 @@ class Scheduler:
         cwd = self.space.make(key, task)
         role = task.get("role", self.cfg["workers"]) if task else self.cfg["reviewer"]
         cls = DemoJob if self.d["demo"] else Job
-        self.jobs[dest] = cls(self.board, key, task, self.context(task), role, cwd)
+        extra = {"likec4": True} if self.d.get("likec4") and task is None else {}
+        self.jobs[dest] = cls(self.board, key, task, self.context(task), role, cwd, **extra)
 
     def fail_job(self, job, error):
         task = job.task
@@ -165,6 +171,9 @@ class Scheduler:
             self.review_attempt = 0
             return
         if result["status"] == "pass" and result["revise"] == []:
+            if self.d.get("likec4"):
+                handbook.validate(job.cwd, self.d["tasks"], result)
+                self.post("coordinator", "汇总工作树的 LikeC4 检查通过。")
             self.space.apply()
             self.finish("passed", summary)
             return

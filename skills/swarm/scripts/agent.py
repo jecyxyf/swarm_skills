@@ -18,10 +18,12 @@ def git(cwd, *args, input=None):
     return p.stdout
 
 
-def schema(review):
+def schema(review, likec4=False):
     fields = {"status": {"type": "string", "enum": ["pass", "revise"] if review else ["done", "blocked"]},
               "summary": {"type": "string"}}
     if review:
+        if likec4:
+            fields["likec4"] = {"type": "string", "enum": ["updated", "unaffected", "stale"]}
         fields["revise"] = {"type": "array", "items": {"type": "string"}}
     else:
         fields["messages"] = {"type": "array", "items": {"type": "object",
@@ -119,7 +121,7 @@ class Workspace:
 
 
 class Job:
-    def __init__(self, board, key, task, prompt, role, cwd):
+    def __init__(self, board, key, task, prompt, role, cwd, *, likec4=False):
         self.cwd, self.task, self.key = cwd, task, key
         self.role = role
         self.review = task is None
@@ -131,7 +133,7 @@ class Job:
         self.out = board.path / "results" / (key + ".json")
         schema_file = board.path / ("reviewer.json" if self.review else "worker.json")
         if not schema_file.exists():
-            schema_file.write_text(json.dumps(schema(self.review)))
+            schema_file.write_text(json.dumps(schema(self.review, likec4)))
         env = dict(os.environ, GIT_LITERAL_PATHSPECS="1")
         # Avoid inherited parent-session identifiers. Keep the user's normal CLI login.
         env.pop("CODEX_THREAD_ID", None)

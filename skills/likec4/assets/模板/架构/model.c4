@@ -1,0 +1,15 @@
+model {
+  world = collection "项目架构图册" {
+    setup = program "01 · 命名项目" {
+      description "填写 likec4.config.json 的名称与标题，在 project.json 写入项目简介。"
+    }
+    register = program "02 · 登记程序" {
+      description "在架构目录中填写各程序的接口登记表，将程序标识加入 programs。"
+    }
+    publish = program "03 · 生成图册" {
+      description "执行 npm run sync 更新图册。执行 npm run export 生成离线网页和高清图。"
+    }
+    setup -> register "登记"
+    register -> publish "生成"
+  }
+}

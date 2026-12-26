@@ -87,6 +87,8 @@ def describe(data):
     lines += ["", "### 验收标准", ""]
     lines.extend("- " + cell(item) for item in data["acceptance"])
     lines.append("- 独立审查员逐项核对执行报告、实际改动和验证依据，未通过的任务退回返工。")
+    if data.get("likec4"):
+        lines.append("- 独立核对 LikeC4 图册与源码。在汇总工作树检查登记表、源码定位、生成结果和视图，未通过不应用补丁。")
     lines += ["", "### 风险及注意事项", ""]
     lines.extend("- " + cell(item) for item in data["risks"])
     if any(r["provider"] == "relay" for r in [*roles, data["reviewer"]]):

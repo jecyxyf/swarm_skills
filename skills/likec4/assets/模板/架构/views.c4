@@ -1,0 +1,11 @@
+views "软件架构" {
+  view index of world {
+    title "【00】总体软件架构"
+    description "按图中三步填写项目资料，运行 npm run sync 后生成第一张架构图。"
+    include world.setup
+    include world.register
+    include world.publish
+    style * { size lg textSize lg }
+    autoLayout LeftRight 90 140
+  }
+}

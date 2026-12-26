@@ -2,99 +2,87 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Swarm helps AI agents split up work and review results. Follow progress, messages, and reviews on a local dashboard. Your coding tool can assign tasks itself or use Codex CLI to schedule them.
+[Swarm](skills/swarm/SKILL.md) coordinates tasks and independent reviews on a local dashboard. [LikeC4](skills/likec4/SKILL.md) maintains a Chinese architecture handbook with diagrams, clickable API references, message examples and development plans. The default installation includes both skills. You can use either independently.
 
 ## Install with one prompt
 
-Open your AI coding tool in the project where you want to use Swarm. Send it this prompt.
+Open your coding tool in the target project and send this prompt.
 
 ```text
 Read https://raw.githubusercontent.com/jecyxyf/swarm_skills/main/README.md
-Identify the harness you are running in and install Swarm in this project.
-Verify that you can load the skill and that the local dashboard works.
-Report the install path, the results, and how to invoke Swarm. Do not start a real multi-agent run.
+Install Swarm and LikeC4 in this project. Append the handbook rules and initialize the template from the actual source code. Verify both skills, the offline handbook and the dashboard. Report paths and results. Preserve existing work and do not start a real multi-agent run.
 ```
 
 ## Instructions for the installing agent
 
-Follow these steps when the user asks you to install Swarm. If they only ask you to read or explain the documentation, leave the project unchanged. During installation, do not start a real multi-agent run, call paid models, or ask for API keys.
+Follow these steps for an installation request. Leave the project unchanged for a request to read or explain the documentation. Follow the project's approval rules. Preserve application code, global settings and permissions. Do not commit, push, request credentials or run a real team during installation.
 
 ### 1. Identify the project and harness
 
 The *harness* is the AI coding tool hosting your current session. Identify it from the session's tools, skill list, and project settings. Several CLIs may be installed on the same machine.
 
 - Work from the **root of the user's target project**. Read its project instructions and check `pwd`. For a Git project, also check `git rev-parse --show-toplevel`. Keep the working directory at the project root while downloading Swarm.
-- Use Linux or macOS with Python 3.10+, write access to the project, and permission to listen on `127.0.0.1`. On Windows, run the harness and scripts in the same WSL environment. The install command uses Git and `diff`. The dashboard uses the Python standard library and needs no model, API key, or browser.
-- Check whether the harness already lists a skill named `swarm`. Find its source and determine which copy takes precedence. Install only in the current project. Preserve existing skills, configuration, and run history.
+- Use Linux or macOS with Python 3.10+, write access to the project, and permission to listen on `127.0.0.1`. On Windows, run the harness and scripts in the same WSL environment. Use Node.js 24 (minimum 22.23.3) and npm for the handbook. The template pins LikeC4 1.61.1. The initial download needs Git and npm registry access. PNG export uses local Chrome or Chromium. Set `CHROME_BIN` for a custom path.
+- Check whether the harness already lists `swarm` or `likec4`. Check the source and precedence of each. Locate existing handbooks and resolve any custom path before creating another handbook. Install only in the current project. Preserve existing skills, configuration, and run history.
 
 | Harness and official docs | Project entry point | How to check |
 | --- | --- | --- |
-| [Codex CLI / IDE](https://developers.openai.com/codex/skills/) | `.agents/skills/swarm/` | Look in `/skills` and invoke `$swarm` |
-| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/swarm/` via the link in step 2 | Find `swarm` in `/skills` and invoke `/swarm` |
-| [Gemini CLI](https://geminicli.com/docs/cli/skills/) | `.agents/skills/swarm/` | Run `/skills reload`, then `/skills list` |
-| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) | `.agents/skills/swarm/` | Run `/skills reload`, then `/skills get swarm` |
-| [OpenCode](https://opencode.ai/docs/skills/) | `.agents/skills/swarm/` | Load `swarm` with the built-in `skill` tool |
-| [Cursor](https://cursor.com/docs/context/skills) · [VS Code](https://code.visualstudio.com/docs/agent-customization/agent-skills) · [Antigravity](https://antigravity.google/docs/skills/) | `.agents/skills/swarm/` | Check the source in the workspace skill list or load history |
+| [Codex CLI / IDE](https://developers.openai.com/codex/skills/) | Both directories in `.agents/skills/` | Look in `/skills` for `$swarm` and `$likec4` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | Both links in `.claude/skills/` | Check `/swarm` and `/likec4` in `/skills` |
+| [Gemini CLI](https://geminicli.com/docs/cli/skills/) | Both directories in `.agents/skills/` | Run `/skills reload`, then `/skills list` |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) | Both directories in `.agents/skills/` | Run `/skills reload`, then check each skill |
+| [OpenCode](https://opencode.ai/docs/skills/) | Both directories in `.agents/skills/` | Load each with the built-in `skill` tool |
+| [Cursor](https://cursor.com/docs/context/skills) · [VS Code](https://code.visualstudio.com/docs/agent-customization/agent-skills) · [Antigravity](https://antigravity.google/docs/skills/) | Both directories in `.agents/skills/` | Check the source in the workspace skill list or load history |
 
 Enter slash commands inside the corresponding tool. For other harnesses or versions, check the current settings and official documentation. If the harness supports `.agents/skills/`, one installation there is enough.
 
-### 2. Install the complete skill
+### 2. Preview and install
 
-This repository distributes Swarm in [skills/swarm/](skills/swarm/). Copy that entire directory, including hidden files, to **`.agents/skills/swarm/`** in the target project. The [dashboard](skills/swarm/scripts/board.py) locates the project root from the script's real path, and the [skill instructions](skills/swarm/SKILL.md) use that location. A global installation, a link into a temporary download, or a copy of `SKILL.md` alone can break the skill.
-
-Run the following Bash command from the target project root. It reuses an identical installation. If files differ or a command fails, stop, preserve the existing directory, and report the problem. Without Git, extract the complete skill directory from the [repository ZIP](https://github.com/jecyxyf/swarm_skills/archive/refs/heads/main.zip) and follow the same rules. Review [SKILL.md](skills/swarm/SKILL.md) and the scripts before testing.
+Run both commands in the target project root. Use the **same options** for preview and installation. The default rule file is `AGENTS.md`. For Claude Code, add `--claude` to create project links and use `CLAUDE.md`. For Gemini CLI add `--rules GEMINI.md`. Copilot can use `--rules .github/copilot-instructions.md`. If the harness already includes AGENTS.md, select `--rules AGENTS.md` explicitly. For LikeC4 alone, omit `--bundle` and skip the Swarm loading and dashboard tests.
 
 ```bash
-python3 -B - <<'PY'
-import fcntl, shutil, subprocess, sys, tempfile
-from pathlib import Path
-
-if sys.version_info < (3, 10):
-    sys.exit("Python 3.10 or later is required.")
-dst = Path(".agents/skills/swarm")
-if any(p.is_symlink() for p in (dst, *dst.parents)):
-    sys.exit("The install path contains a symlink. Check that it points into this project.")
-with tempfile.TemporaryDirectory() as tmp:
-    url = "https://github.com/jecyxyf/swarm_skills.git"
-    subprocess.run(["git", "clone", "-q", "--depth", "1", "-b", "main", url, tmp], check=True)
-    subprocess.run(["git", "-C", tmp, "rev-parse", "HEAD"], check=True)
-    src = Path(tmp) / "skills/swarm"
-    if not dst.exists():
-        shutil.copytree(src, dst)
-    subprocess.run(["diff", "-qr", "-x", ".state", "-x", "config.local.json",
-                    "-x", "__pycache__", src, dst], check=True)
-print("Verified skill files in", dst.resolve())
-PY
+repo="$(mktemp -d)" &&
+  git clone -q --depth 1 -b main https://github.com/jecyxyf/swarm_skills.git "$repo" &&
+  git -C "$repo" rev-parse HEAD &&
+  installer="$repo/skills/likec4/scripts/install.py" &&
+  python3 -B "$installer" --bundle --dry-run
 ```
 
-**Only if the harness needs another entry point**, confirm that it supports directory symlinks and calculate the relative path from its skill directory. For Claude Code, run the following from the project root. If the entry already exists, check that it points to the installation above. Stop on any conflict.
+Review the [installer](skills/likec4/scripts/install.py) and the proposed paths. Follow project approval rules before proceeding with the same download in the same shell. Without Git, extract the [repository ZIP](https://github.com/jecyxyf/swarm_skills/archive/refs/heads/main.zip) and use the same script. If you change shells, use the absolute path to that script.
 
 ```bash
-(
-  set -eu
-  entry=.claude/skills/swarm
-  [ ! -L .claude ] && [ ! -L .claude/skills ] || exit 1
-  mkdir -p .claude/skills
-  if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then
-    ln -s ../../.agents/skills/swarm "$entry"
-  fi
-  test "$entry/SKILL.md" -ef .agents/skills/swarm/SKILL.md
-)
+python3 -B "$installer" --bundle
 ```
 
-If symlinks are unavailable, use the harness's project registration feature to point to the installed directory, if supported. If the harness lacks native skill support, the user can ask it to “Read `.agents/skills/swarm/SKILL.md` and follow its instructions.” Leave global settings, project rules, and permissions unchanged unless the user authorizes changes.
+- The script installs both directories in `.agents/skills/`, appends one handbook rule block and creates `docs/architecture/` with the template, tools, local dependencies and a starter page. It preserves existing run history, private settings and handwritten content.
+- An identical installation can be reused. On a different skill version, conflicting path, incompatible handbook or failed command, preserve the existing files and explain the difference. Do not replace or migrate the existing handbook automatically. Remove only the temporary download you created.
 
-### 3. Verify that the harness loads Swarm
+### 3. Initialize the handbook from the project
 
-Refresh the skill list. If necessary, open a new session in the same project. Use the harness's native skill interface to load `swarm` and confirm that it comes from this project's `SKILL.md`. With [Codex App Server](https://developers.openai.com/codex/app-server/), for example, call `skills/list` with the absolute project path in `cwds` and `forceReload: true`. Check that `swarm` is enabled and verify its file path.
+The installer sets up the template. Complete `init` using the [LikeC4 skill](skills/likec4/SKILL.md) and [initialization instructions](skills/likec4/references/提示词/01-初始化项目.md). Skip copying when already installed. Read the [conventions](skills/likec4/references/使用规范.md) and the project's handbook README. For an existing handbook, inspect handwritten edits and generated files before merging changes.
+
+1. Check entry points, build files, callers and tests. Populate `project.json` and each program's `架构/<id>/接口.json`. For a codebase, document each program's entry point and at least one actual call path. Record source text in `anchor` for implemented APIs. Mark uncertainties. A starter diagram or sample does not count as source coverage.
+2. Document sanitized messages and the current plan where there is evidence. Use four sections for goals, development steps, interfaces (one per row) and verification. Leave unsupported lists empty. Stay within the requested stage.
+3. Run the following from the project root. Add `--allow-empty` to the check only for an empty project with no source and report the starter status. Without a browser, use `npm run build` and flag PNGs and interactions as unverified.
+
+```bash
+(cd docs/architecture && npm run export) &&
+  python3 -B .agents/skills/likec4/scripts/check.py
+```
+
+In `docs/architecture/dist/index.html`, check the overview, program directories, API navigation and any message dialogs. The checker verifies registered files, source anchors, generated content, views and layouts. Confirm actual behavior and access rules separately against source and tests.
+
+### 4. Verify both skills
+
+Refresh the skill list. If necessary, open a new session in the same project. Use the harness's native skill interface to load `swarm` and `likec4` and confirm that each comes from this project's `SKILL.md`. With [Codex App Server](https://developers.openai.com/codex/app-server/), for example, call `skills/list` with the absolute project path in `cwds` and `forceReload: true`. Check both enabled flags and file paths.
 
 Use this prompt for a read-only check.
 
-> Load the swarm skill. Explain how to start the standalone dashboard and what confirmation is required before a real multi-agent run. Do not run any tasks.
+> Load swarm and likec4. Explain the dashboard command, the confirmation required for real collaboration, and the four sections of a handbook plan. Do not run any tasks.
 
 The answer should mention `live --goal` and explain that the agent must present the plan and wait for the user to reply with exactly `执行` (“execute”) in a separate message. Check the harness's load history as well. If the harness can only read the file directly, loads another copy, or cannot verify the source in this session, report that loading the project skill is unconfirmed. Continue with the independent dashboard check.
 
-### 4. Test the local dashboard
+### 5. Test the local dashboard
 
 Run this check from the project root. It starts a temporary dashboard, reads its page, reports one completed task, and shuts down without calling a model. Skip the test if there is existing run data or a plan awaiting approval. If the environment blocks local ports, report that restriction and keep the dashboard bound to localhost.
 
@@ -138,9 +126,18 @@ finally:
 PY
 ```
 
-**Report the results** to the user. Include the harness, installation path, source revision, skill loading result, dashboard result, and one example of how to invoke Swarm. Say the skill is ready only when both checks pass. Explain any failed or skipped step. Keep temporary dashboard URLs, API keys, and private settings out of the report.
+**Report the results** to the user. Include the harness, installation path, source revision, rule file, skill loading results, handbook path, source coverage and dashboard result. Distinguish installation from initialization and verification. Explain any failed or skipped step. Keep temporary dashboard URLs, API keys, and private settings out of the report.
 
-## Using Swarm
+## Using the skills
+
+| AI prompt | Purpose |
+|---|---|
+| `$likec4 init` · `$likec4 open` | Initialize or view the handbook |
+| `$likec4 design` · `$likec4 api` · `$likec4 protocol` | Design architecture, APIs or protocols |
+| `$likec4 plan` · `$likec4 archive` | Plan the current stage or archive an accepted plan upon request |
+| `$likec4 sync` · `$likec4 check` · `$likec4 export` | Synchronize changes, check without writing, or export the offline page and PNGs |
+
+Swarm plans account for the handbook impact of changes. Before scheduled writes, include the handbook inputs, tools, models, indexes and layout snapshots in the Git revision. Worktrees use dependencies from the main project. The scheduler requires an independent assessment and checks the combined worktree before applying patches. The coordinator then exports and checks the approved deliverables. In dashboard-only mode the host performs these checks.
 
 - **Try a demo.** In a Git project, ask “Use Swarm to show a two-worker demo.” You can also run `python3 .agents/skills/swarm/scripts/swarm.py demo --workers 2` from the project root. The demo uses simulated data.
 - **Plan a real run.** Ask “Use Swarm to inspect this project. Show me the task assignments and review plan first.” As required by [SKILL.md](skills/swarm/SKILL.md), wait for the user's separate reply of `执行` before starting. The built-in scheduler also requires Git, a working Codex CLI, and access to the chosen models. The dashboard test does not check model access.

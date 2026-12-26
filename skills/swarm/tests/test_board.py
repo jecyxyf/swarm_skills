@@ -16,6 +16,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 SKILL = Path(__file__).resolve().parents[1]
+# Git may live outside /bin and /usr/bin, e.g. a user install or Homebrew.
+GIT_PATH = os.pathsep.join((os.defpath, str(Path(shutil.which("git") or "/usr/bin/git").parent)))
 
 
 def candidate(model, family, speed, intelligence, latest=True):
@@ -202,7 +204,7 @@ class BoardTest(CliCase):
         with patch.object(sys, "path", [str(SKILL / "scripts"), *sys.path]):
             import agent
         with patch.object(agent, "ROOT", self.root), patch.dict(
-                os.environ, {**self.env, "PATH": os.defpath}, clear=True):
+                os.environ, {**self.env, "PATH": GIT_PATH}, clear=True):
             agent.git(self.root, "init", "-q")
             target = self.root / "demo.txt"
             target.write_text("old\n")
@@ -247,7 +249,7 @@ class BoardTest(CliCase):
             self.assertEqual((run / "results" / name).read_text(), text)
 
     def test_pause_preserves_state_until_stop(self):
-        self.env["PATH"] = os.defpath
+        self.env["PATH"] = GIT_PATH
         subprocess.run(["git", "init", "-q", str(self.root)], env=self.env, check=True)
         p, run = self.launch("demo", "--workers", "2")
         self.call("pause")
@@ -284,7 +286,7 @@ class BoardTest(CliCase):
 class ApprovalTest(CliCase):
     def setUp(self):
         super().setUp()
-        self.env["PATH"] = str(self.root) + os.pathsep + os.defpath
+        self.env["PATH"] = str(self.root) + os.pathsep + GIT_PATH
         self.env["CODEX_HOME"] = str(self.root)
         self.calls = self.root / "calls"
         self.pending = self.state / "pending-approval"
@@ -327,9 +329,15 @@ if (home / "wait").exists():
     time.sleep(20)
 if request["task"] is None:
     result = dict(status="pass", summary="审查通过", revise=[])
+    if "likec4" in request:
+        schema = Path(sys.argv[sys.argv.index("--output-schema") + 1])
+        assert "likec4" in json.loads(schema.read_text())["required"]
+        if (home / "verdict").exists():
+            result["likec4"] = (home / "verdict").read_text()
 else:
     if request["approved_files"]:
-        Path(request["approved_files"][0]).write_text("approved")
+        target = Path(request["approved_files"][0])
+        target.write_text('{"summary":"同步"}' if target.name == "project.json" else "approved")
     result = dict(status="done", summary="有依据", messages=[])
 Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dumps(result))
 ''')
@@ -546,6 +554,56 @@ Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text(json.dump
         p, run = self.launch(*start, "--approve-writes", "--confirm", "执行")
         self.assertEqual(self.exited(p, 0, run)["status"], "passed")
         self.assertEqual((self.root / "docs.md").read_text(), "approved")
+
+    def test_likec4_gates_the_actual_combined_worktree(self):
+        book = self.root / "docs/architecture/project.json"
+        book.parent.mkdir(parents=True)
+        book.write_text("{}")
+        check = self.skill.parent / "likec4/scripts/check.py"
+        check.parent.mkdir(parents=True)
+        self.plan["tasks"][0]["files"] = ["docs.md"]
+        self.save_plan()
+        self.call("check", *self.plan_args, code=2)
+        check.write_text("""
+import sys
+from pathlib import Path
+workspace = Path(sys.argv[sys.argv.index('--workspace') + 1])
+assert (workspace / 'docs.md').read_text() == 'approved'
+assert Path('docs.md').read_text() == 'before'
+if Path('fail-check').exists():
+    sys.exit('图册不一致')
+assert '同步' in (workspace / 'docs/architecture/project.json').read_text()
+""")
+        self.call("check", *self.plan_args, code=2)
+        self.git("add", "docs/architecture")
+        self.git("-c", "user.name=Tester", "-c", "user.email=test@example.org", "commit", "-qm", "handbook")
+
+        def review(code):
+            preview = self.call("check", *self.plan_args)
+            self.assertIn("LikeC4", preview)
+            p, run = self.launch("start", *self.plan_args, "--plan-id", self.number(preview),
+                                 "--approve-writes", "--confirm", "执行")
+            result = self.exited(p, code, run)
+            if code:
+                self.assertEqual((self.root / "docs.md").read_text(), "before")
+                self.assertEqual(book.read_text(), "{}")
+            return result["result"]
+
+        self.assertIn("未确认 LikeC4", review(1))
+        verdict = self.root / "verdict"
+        verdict.write_text("updated")
+        self.assertIn("未找到", review(1))
+        verdict.write_text("unaffected")
+        failure = self.root / "fail-check"
+        failure.touch()
+        self.assertIn("图册不一致", review(1))
+        failure.unlink()
+        verdict.write_text("updated")
+        self.plan["tasks"][1]["files"] = ["docs/architecture/project.json"]
+        self.save_plan()
+        review(0)
+        self.assertEqual((self.root / "docs.md").read_text(), "approved")
+        self.assertEqual(json.loads(book.read_text()), {"summary": "同步"})
 
     def test_scale_requires_fresh_confirmation_including_web_requests(self):
         (self.root / "wait").touch()

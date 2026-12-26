@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 
 import approval
+import handbook
 from agent import git
 import relay
 import roles
@@ -128,6 +129,10 @@ def run(args, cfg, goal, tasks, writes, limit, plan=None):
                            risks=approval.details(plan, "risks", "风险及注意事项"),
                            base=git(ROOT, "rev-parse", "--revs-only", "HEAD").decode().strip(),
                            scheduler=cfg["scheduler"])
+            if writes and handbook.enabled():
+                if not git(ROOT, "ls-files", "--", "docs/architecture/project.json"):
+                    raise ValueError("图册尚未纳入 Git，写入工作树无法审查。请先将图册源文件和生成文件纳入项目版本。")
+                details["likec4"] = True
             relay_host, reasons, candidates = roles.resolve(cfg, plan, tasks)
             details["model_reasons"] = reasons
             proposal = dict(goal=goal, relay_host=relay_host, project=str(ROOT), branch=branch, tasks=tasks,
