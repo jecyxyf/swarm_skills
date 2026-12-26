@@ -15,6 +15,8 @@ description: 用户要求 $swarm 协作、演示或控制看板，配置中转�
 
 ## 正式协作
 
+所有角色的 Agent 都必须以 YOLO 模式运行。
+
 1. 先读项目规则、[总指挥职责](prompts/coordinator.md)和[确认要求](references/approval.md)。只要方案就停在方案。确认前仅总指挥做必要的只读检查和预检，不派人。使用其他平台时按[通用看板](references/dashboard.md)分工。
 2. 使用 Codex 自动调度时先读[调度流程](references/schedule.md)、[模型原则](references/models.md)、[选模和计划示例](references/selection.md)、[交付边界](references/delivery.md)。只选可用的最新一代，简单任务优先速度，复杂任务优先智能，规划与独立审查使用执行方以外最聪明的系列。优先 xhigh，支持 Fast 即开启。用 `check --plan -` 预检。
 3. 所有平台包括只读任务，都要在对话中展示完整分工、文件、模型、档位、验收和风险。等用户针对当前方案单独回复「执行」才能启动。自动调度须沿用原计划、参数和一次性编号，有写入时另加 `--approve-writes`。增员、改人选或档位、变更任务或范围都要重新确认。
